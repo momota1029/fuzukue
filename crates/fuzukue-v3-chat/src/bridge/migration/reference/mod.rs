@@ -55,8 +55,10 @@ use std::collections::BTreeMap;
 // article title lines and optical adjustments in the body.
 // Version 27 keeps unrounded line measures and TeX math advances,
 // and accounts for the author strut and the abstract's list spacing.
+// Version 28 measures article columns and class margins in TeX points.
+// Section numbers keep their boxed widths on wrapped and expanded lines.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 27;
+const LAYOUT_VERSION: u64 = 28;
 
 #[derive(Deserialize)]
 struct Layout {
