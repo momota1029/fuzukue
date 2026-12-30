@@ -335,7 +335,7 @@ impl<'a> Correspondence<'a> {
         t
     }
 
-    fn locate(&self, change: DiffOp) -> Result<Patch> {
+    fn locate(&self, change: DiffOp, original_gap: &str) -> Result<Patch> {
         let before = change.old_range();
         let after = change.new_range();
         let old_prev = before
@@ -422,17 +422,33 @@ impl<'a> Correspondence<'a> {
                 (None, _) => true,
                 (_, None) => false,
                 (Some(a), Some(b)) => {
-                    let neighbours = a.leaf == b.leaf
-                        && a.end() <= b.offset
-                        && self.files[&self.leaves[a.leaf].path][a.end()..b.offset]
-                            .trim()
-                            .is_empty();
+                    let gap = (a.leaf == b.leaf && a.end() <= b.offset)
+                        .then(|| &self.files[&self.leaves[a.leaf].path][a.end()..b.offset])
+                        .filter(|s| s.trim().is_empty());
+                    let neighbours = gap.is_some();
                     if self.tex
                         && b.value == r"\maketitle"
                         && input.starts_with(r"\begin{abstract}")
                     {
                         // In AMS output the authors may follow \begin{document}
                         // even when the original declares them in the preamble.
+                        true
+                    } else if original_gap.contains('\n')
+                        && (left == original_gap) != (right == original_gap)
+                    {
+                        // A pre-existing paragraph break belongs to the source.
+                        // At the start of a paragraph attach the insertion to
+                        // its first word, never to the preceding chapter title.
+                        left == original_gap
+                    } else if !self.tex
+                        && !a.math
+                        && !b.math
+                        && left.is_empty()
+                        && right.is_empty()
+                        && gap.is_some_and(|s| s.contains('\n'))
+                    {
+                        // A Japanese soft wrap can disappear in Yumark. Keep
+                        // the original line ending and indentation in TeX.
                         true
                     } else if !self.tex
                         && neighbours
@@ -779,7 +795,13 @@ fn text_edits(
         Vec::with_capacity(changes.len())
     };
     for op in changes {
-        match reverse.locate(op) {
+        let at = op.old_range().start;
+        let gap = separator(
+            before,
+            at.checked_sub(1).map(|i| old[i]),
+            old.get(at).copied(),
+        );
+        match reverse.locate(op, gap) {
             Ok(patch) => patches.push(patch),
             Err(error) if tex => {
                 let spans =
@@ -1157,6 +1179,64 @@ fn deleting_words_joins_the_requested_text_across_writing_systems() -> Result<()
             }
             assert_eq!(result, to);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn insertions_keep_paragraph_boundaries_and_source_line_endings() -> Result<()> {
+    for (tex, raw, before, after, expected) in [
+        (
+            false,
+            "\\chapter{Notes}\\label{ch:notes}\r\n\r\n  本文です。",
+            "#:ch_notes Notes\n\n本文です。",
+            "#:ch_notes Notes\n\nまず、本文です。",
+            "\\chapter{Notes}\\label{ch:notes}\r\n\r\n  まず、本文です。",
+        ),
+        (
+            false,
+            "導入です．\r\n  本文です。",
+            "導入です．本文です。",
+            "導入です．次に、本文です。",
+            "導入です．\r\n  次に、本文です。",
+        ),
+        (
+            false,
+            "First.\r\n\r\n  Next.",
+            "First.\n\nNext.",
+            "First. More.\n\nNext.",
+            "First. More.\r\n\r\n  Next.",
+        ),
+        (
+            true,
+            "\\section{Notes}% keep\n\\label{sec:notes}\n\n  Body.",
+            "\\section{Notes}\\label{sec:notes}\n\nBody.",
+            "\\section{Notes}\\label{sec:notes}\n\nNew Body.",
+            "\\section{Notes}% keep\n\\label{sec:notes}\n\n  New Body.",
+        ),
+    ] {
+        let files = BTreeMap::from([("part.tex".into(), raw.into())]);
+        let leaves = [Leaf {
+            path: "part.tex".into(),
+            start: 0,
+            end: raw.len(),
+        }];
+        let mut result = raw.to_owned();
+        let prefix = if tex { "" } else { "\n...\n" };
+        for edit in transfer(
+            &format!("{prefix}{before}"),
+            &format!("{prefix}{after}"),
+            &files,
+            &leaves,
+            tex,
+            &serde_json::Value::Null,
+        )?
+        .into_iter()
+        .rev()
+        {
+            result.replace_range(edit.start..edit.end, &edit.text);
+        }
+        assert_eq!(result, expected);
     }
     Ok(())
 }
