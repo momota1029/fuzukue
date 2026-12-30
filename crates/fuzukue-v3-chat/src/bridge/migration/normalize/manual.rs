@@ -9,21 +9,28 @@ pub(super) struct Items(BTreeMap<String, (usize, String)>);
 // the complete list. A command inside a title or item is local.
 pub(super) fn opening<'a>(
     body: &'a str,
-    js: bool,
+    class: Option<&super::jsclasses::Japanese>,
     compact: bool,
     english: bool,
     sample: &str,
 ) -> (String, &'a str) {
+    let js = class.is_some();
     let name = if js {
         "reference_section"
     } else {
         "reference_list"
     };
-    let title = if !js && english {
-        "References"
-    } else {
-        "参考文献"
-    };
+    let title = class.map_or_else(
+        || {
+            if english {
+                "References"
+            } else {
+                "参考文献"
+            }
+            .to_owned()
+        },
+        |j| super::verbatim::quoted(&j.reference_name, false),
+    );
     let size = if js && compact { "compact=true, " } else { "" };
     // This argument reserves label space even if the author has not
     // entered all the references yet. Do not evaluate TeX in the sample.

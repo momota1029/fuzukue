@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 18
+    assert saved["reference_pdf"]["layout_version"] >= 19
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 17
+    old["reference_pdf"]["layout_version"] = 18
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -3960,6 +3960,50 @@ Body.
     request(root, "clean", "main.yu")
 
 
+def contents_name(root):
+    root.mkdir()
+    source, draft = root / "main.tex", root / "main.yu"
+    old = r"""\documentclass[11pt,a4paper]{article}
+\usepackage{fontspec}
+\usepackage[margin=23mm]{geometry}
+\renewcommand{\contentsname}{目次}  % Keep this comment.
+\renewcommand{\abstractname}{概要}
+\renewcommand{\refname}{参考文献と資料}
+\begin{document}
+\begin{abstract}
+短い要旨。
+\end{abstract}
+\tableofcontents
+\section{Introduction}
+First paragraph.
+\begin{thebibliography}{9}
+\bibitem{first} A. Author, Title.
+\end{thebibliography}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    source.write_bytes(old)
+    request(root, "applied", source.name, "sync")
+    text = draft.read_text(encoding="utf8")
+    assert r'\contents(name="目次", depth=3)()' in text, text
+    assert r'\abstract(name="概要")' in text and "english=true" in text, text
+    change(draft, 'name="目次"', 'name="章の一覧"')
+    change(draft, 'name="概要"', 'name="要旨"')
+    change(draft, '"参考文献と資料"', '"参考資料"')
+    change(source, "First paragraph", "New paragraph")
+    request(root, "applied", draft.name, "sync")
+    expected = (old.replace("目次".encode(), "章の一覧".encode())
+                .replace("概要".encode(), "要旨".encode())
+                .replace("参考文献と資料".encode(), "参考資料".encode())
+                .replace(b"First paragraph", b"New paragraph"))
+    assert source.read_bytes() == expected, source.read_bytes()
+    change(source, "章の一覧", "項目一覧")
+    request(root, "applied", source.name, "sync")
+    text = draft.read_text(encoding="utf8")
+    assert 'name="項目一覧"' in text and "New paragraph." in text and 'name="要旨"' in text, text
+    assert '"参考資料"' in text, text
+    request(root, "clean", draft.name, "sync")
+
+
 def short_contents(root):
     # A different title in the TOC should stay independent. TeX can have
     # a formula in the printed title and plain text in the outline.
@@ -4108,6 +4152,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

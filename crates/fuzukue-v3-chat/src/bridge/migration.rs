@@ -3242,6 +3242,66 @@ After the list.
     }
 
     #[test]
+    fn jsclasses_article_default_label_gap_keeps_the_description_list() -> Result<()> {
+        for gap in [
+            r"[leftmargin=*,labelsep=0.5em]",
+            r"\setlength{\labelsep}{.5em}",
+        ] {
+            let input = format!(
+                r"\documentclass[11pt]{{article}}
+\usepackage[margin=1in]{{geometry}}
+\usepackage{{enumitem}}
+\begin{{document}}
+\begin{{description}}{gap}
+  \item[Start.] First entry.
+  \item[Finish.] Second entry.
+\end{{description}}
+\end{{document}}"
+            );
+            verify_layout_fixture(
+                &input,
+                &[
+                    r"\description:",
+                    r"- \term[Start.] First entry.",
+                    r"- \term[Finish.] Second entry.",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jsclasses_xearticle_preserves_localized_summary_and_reference_names() -> Result<()> {
+        let input = r"\documentclass[11pt,a4paper]{article}
+\usepackage{fontspec}
+\usepackage[margin=23mm]{geometry}
+\renewcommand{\abstractname}{概要}
+\renewcommand{\contentsname}{目次}
+\renewcommand{\refname}{参考文献と資料}
+\begin{document}
+\begin{abstract}
+短い要旨。
+\end{abstract}
+\tableofcontents
+\section{導入}
+文献\cite{first}。
+\begin{thebibliography}{9}
+\bibitem{first} A. Author, Title.
+\end{thebibliography}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "xearticle(",
+                r#"\abstract(name="概要")"#,
+                r#"\contents(name="目次", depth=3)()"#,
+                r#"\reference_section(widest="9", "参考文献と資料")"#,
+                r#"\bibitem("first", "1")"#,
+            ],
+        )
+    }
+
+    #[test]
     fn jsclasses_bibtex_titles_keep_their_scoped_face_across_source_lines() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \begin{document}

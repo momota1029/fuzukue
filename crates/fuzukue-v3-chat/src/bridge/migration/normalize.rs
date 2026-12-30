@@ -3545,7 +3545,7 @@ impl Document {
                         }
                         "abstract"
                             if open
-                                && self.layout.js.as_ref().is_some_and(|j| !j.xe)
+                                && self.layout.js.is_some()
                                 && let Some((text, after)) = tail.split_once(r"\end{abstract}") =>
                         {
                             // A jsclasses two-column abstract preceding maketitle
@@ -3991,7 +3991,7 @@ impl Document {
                                             .is_some_and(|(_, s)| s.contains(r"\sub"));
                                     let (start, entries) = manual::opening(
                                         next,
-                                        self.layout.js.is_some(),
+                                        self.layout.js.as_ref(),
                                         compact,
                                         self.captions.live,
                                         if self.layout.ams.is_some() || self.layout.js.is_some() {
@@ -4728,10 +4728,19 @@ impl Document {
                 "tableofcontents" if !self.slides => {
                     self.paragraph();
                     let depth = self.contents_depth;
-                    if depth == 0 {
+                    let mut args = vec![];
+                    if let Some((0, title)) = self.macros.get("contentsname") {
+                        if let Some(name) = jsclasses::heading_name(title) {
+                            args.push(format!(r#"name="{}""#, verbatim::quoted(name, false)));
+                        }
+                    }
+                    if depth != 0 {
+                        args.push(format!("depth={depth}"));
+                    }
+                    if args.is_empty() {
                         self.emit(r"\contents()");
                     } else {
-                        self.emit(&format!(r"\contents(depth={depth})()"));
+                        self.emit(format!(r"\contents({})()", args.join(", ")));
                     }
                     self.paragraph();
                 }

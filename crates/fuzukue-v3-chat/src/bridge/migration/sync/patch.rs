@@ -9,6 +9,7 @@ mod commands;
 mod credits;
 pub(super) mod definitions;
 mod formula;
+mod heading_names;
 mod lists;
 mod math_links;
 mod nodes;
@@ -663,7 +664,7 @@ pub(super) fn transfer(
     let mut remaining = std::borrow::Cow::Borrowed(after);
     if tex {
         if let Some(entry) = map["sync"]["entry"].as_str() {
-            for project in [ams::project, lists::project] {
+            for project in [ams::project, heading_names::project, lists::project] {
                 if let Some((text, edits)) = project(before, &remaining, files, leaves, entry) {
                     remaining = std::borrow::Cow::Owned(text);
                     patches.extend(edits);

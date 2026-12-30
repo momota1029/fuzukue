@@ -37,8 +37,10 @@ use std::collections::BTreeMap;
 // of tabular boxes, and separates deep displays from section titles.
 // Version 18 measures bibliography gaps against the local baseline,
 // and includes the half-sized skips of amsthm remarks.
+// Version 19 uses the article class's local size-dependent baselines
+// and measures the actual heading on a localized table of contents.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 18;
+const LAYOUT_VERSION: u64 = 19;
 
 #[derive(Deserialize)]
 struct Layout {

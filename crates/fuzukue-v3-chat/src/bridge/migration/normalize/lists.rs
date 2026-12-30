@@ -319,6 +319,7 @@ impl<'a> Sequence<'a> {
                 r"\parskip" | r"\parsep" => "parsep",
                 r"\topsep" => "topsep",
                 r"\partopsep" => "partopsep",
+                r"\labelsep" => "labelsep",
                 _ => return None,
             };
             settings.insert(key, value.trim());
@@ -348,6 +349,17 @@ impl<'a> Sequence<'a> {
                 "noitemsep" => options.push("spacing=0".into()),
                 "leftmargin" if value == "*" => (),
                 "leftmargin" => options.push(length_option(doc, "margin", value)?),
+                // article.cls already uses .5em. An explicit restatement
+                // of the default must not flatten the description terms.
+                "labelsep"
+                    if doc.layout.js.as_ref().is_some_and(|j| j.xe)
+                        && value
+                            .strip_suffix("em")
+                            .and_then(|s| s.trim().parse::<f64>().ok())
+                            == Some(0.5) =>
+                {
+                    ()
+                }
                 "itemsep" => options.push(length_option(doc, "spacing", value)?),
                 "topsep" => options.push(length_option(doc, "around", value)?),
                 "parsep" | "partopsep" if matches!(value, "0pt" | "0em" | "0") => (),

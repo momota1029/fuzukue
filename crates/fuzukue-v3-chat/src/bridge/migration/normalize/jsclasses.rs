@@ -31,6 +31,7 @@ pub(super) struct Japanese {
     pub secnumdepth: i8,
     document_equations: bool,
     pub abstract_name: String,
+    pub reference_name: String,
     pub paragraph_mark: String,
     pub proof_name: Option<String>,
     pub proof_bold: bool,
@@ -157,6 +158,16 @@ pub(super) fn contents_depth(class: &str) -> u8 {
         "amsart" | "jsarticle" | "bxjsarticle" | "ltjsarticle" | "book" | "report" => 2,
         _ => 3,
     }
+}
+
+// Only literal headings can be transported as a Yumark string. Do not
+// run control sequences found in author-defined class hooks.
+pub(super) fn heading_name(value: &str) -> Option<&str> {
+    let name = value.trim();
+    (!name.is_empty()
+        && name.len() <= 512
+        && !name.contains(['\\', '{', '}', '\n', '\r', '$', '#']))
+    .then_some(name)
 }
 
 pub(super) fn setting<'a>(s: &'a str, cmd: &str, name: &str) -> Option<&'a str> {
@@ -1515,6 +1526,23 @@ impl Japanese {
                 "概要"
             })
             .to_owned();
+        let book = matches!(class, Class::Book | Class::Report);
+        let reference_name = setting(
+            s,
+            r"\renewcommand",
+            if book { r"\bibname" } else { r"\refname" },
+        )
+        .and_then(heading_name)
+        .unwrap_or(if standard || flag("english") {
+            if book {
+                "Bibliography"
+            } else {
+                "References"
+            }
+        } else {
+            "参考文献"
+        })
+        .to_owned();
         let paragraph_mark = setting(s, r"\renewcommand", r"\jsParagraphMark")
             .unwrap_or(if xe { "" } else { "■" })
             .to_owned();
@@ -1542,6 +1570,7 @@ impl Japanese {
             secnumdepth,
             document_equations: class == Class::Article && !section_equations,
             abstract_name,
+            reference_name,
             paragraph_mark,
             proof_name,
             proof_bold,
