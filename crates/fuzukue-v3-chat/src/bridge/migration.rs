@@ -367,13 +367,8 @@ impl Project {
         if folder.is_empty() && path.to_ascii_lowercase().ends_with(".tex") {
             // Keep the v1 map usable by older viewers. Sync never reads
             // editable destinations from a map received from disk.
-            let leaves = book
-                .leaves
-                .iter()
-                .filter(|leaf| book.parent.is_none() || leaf.path == path)
-                .collect::<Vec<_>>();
             map["sync"] = json!({
-                "version": 1, "entry": path, "leaves": leaves,
+                "version": 1, "entry": path, "leaves": book.leaves,
                 "projection": stamp(source), "revision": stamp(source),
                 "generated": {}
             });

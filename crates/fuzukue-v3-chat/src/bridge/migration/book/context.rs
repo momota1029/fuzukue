@@ -242,6 +242,28 @@ impl Book {
         }
     }
 
+    // A chapter uses declarations from its enclosing manuscript, but the
+    // only writable sources are its own body and unambiguous nested inputs.
+    // Compare ranges in the expanded text before replacing the preamble.
+    // A shared input may affect a sibling that the author cannot see here.
+    fn select_chapter_sources(&mut self, path: &str) {
+        let parts = &self.parts;
+        let chapter = parts.get(path).map(Vec::as_slice);
+        self.leaves.retain(|leaf| {
+            if leaf.path == path {
+                return true;
+            }
+            if !leaf.path.to_ascii_lowercase().ends_with(".tex") {
+                return false;
+            }
+            let nested = parts.get(&leaf.path).map(Vec::as_slice);
+            matches!((chapter, nested), (Some([outer]), Some([inner]))
+                if outer.start <= inner.start && inner.end <= outer.end && !inner.is_empty())
+        });
+        // These indices refer to the complete document's leaves.
+        self.inclusions.clear();
+    }
+
     pub(super) fn part(
         project: &Project,
         path: &str,
@@ -408,6 +430,7 @@ impl Book {
                         }
                         _ => format!("{head}{extra}"),
                     };
+                    book.select_chapter_sources(path);
                     book.tex = format!("{preamble}\n{body}\n\\end{{document}}\n");
                     return Ok(Some(book));
                 };

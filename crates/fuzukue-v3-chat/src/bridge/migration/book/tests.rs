@@ -11,6 +11,48 @@ fn root(tmp: &tempfile::TempDir) -> Project {
 }
 
 #[test]
+fn standalone_chapter_owns_its_nested_text_but_not_the_rest_of_the_book() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = root(&tmp);
+    let write = |name: &str, body: &str| fs::write(project.root.join(name), body);
+    write(
+        "main.tex",
+        r"\documentclass{article}
+\input{defs}
+\begin{document}
+\input{appendix}
+\input{other}
+\end{document}",
+    )?;
+    write("defs.tex", r"\newcommand{\Word}{Hello}")?;
+    write("other.tex", r"Other chapter. \input{shared}")?;
+    write("shared.tex", "Repeated in a sibling.")?;
+    write("appendix.tex", r"\input{index} Appendix. \input{shared}")?;
+    write("index.tex", r"\section{Index} \input{entry} End.")?;
+    write("entry.tex", "One index entry.")?;
+
+    let chapter = Book::read(&project, "appendix.tex")?;
+    assert_eq!(chapter.parent.as_deref(), Some("main.tex"));
+    assert!(chapter.tex.contains("One index entry."));
+    assert!(!chapter.tex.contains("Other chapter."));
+    let paths = chapter
+        .leaves
+        .iter()
+        .map(|leaf| leaf.path.as_str())
+        .collect::<Vec<_>>();
+    assert!(paths.contains(&"entry.tex"));
+    assert!(paths.contains(&"index.tex"));
+    assert!(paths.contains(&"appendix.tex"));
+    assert!(paths
+        .iter()
+        .all(|&path| matches!(path, "appendix.tex" | "index.tex" | "entry.tex")));
+    let doc = Book::read(&project, "main.tex")?;
+    assert!(doc.leaves.iter().any(|l| l.path == "other.tex"));
+    assert!(doc.leaves.iter().any(|l| l.path == "shared.tex"));
+    Ok(())
+}
+
+#[test]
 fn engine_selection_preserves_exact_file_spans_and_ignores_hidden_inputs() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let project = root(&tmp);

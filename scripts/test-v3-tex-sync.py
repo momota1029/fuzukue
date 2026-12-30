@@ -1976,6 +1976,34 @@ Introduction.
     request(root, "clean", "main.tex")
 
 
+def nested_chapters(root):
+    # Importing a section uses the enclosing document's definitions. Text
+    # may belong to a deeper input, even if this file starts with \input.
+    root.mkdir()
+    files = {
+        "main.tex": (r"\documentclass{article}\begin{document}"
+                     r"\input{appendix}\input{after}\end{document}"),
+        "appendix.tex": "\\input{index}\r\n\\section{Sources}\r\nCollected works.\r\n",
+        "index.tex": "\\section{Old names}\r\nAn original index. % stay\r\n",
+        "after.tex": "\\section{Next}\nOne other chapter.\n",
+    }
+    for name, source in files.items():
+        (root / name).write_bytes(source.encode())
+    request(root, "applied", "appendix.tex", "sync")
+    info = json.loads((root / "appendix.yu.map.json").read_bytes())
+    assert info["project"]["parent"] == "main.tex"
+    expected = {"appendix.tex", "index.tex"}
+    assert {s["path"] for s in info["sync"]["leaves"]} == expected
+    paired = request(root, "positions", "appendix.yu", "positions")
+    assert set(paired["originals"]) == set(paired["spans"]) == expected
+    change(root / "appendix.yu", "original index", "revised index")
+    request(root, "applied", "appendix.yu", "sync")
+    for name, source in files.items():
+        assert (root / name).read_bytes() == source.replace("original index", "revised index").encode()
+    request(root, "clean", "appendix.yu")
+    request(root, "unpaired", "after.tex", "status")
+
+
 def sibling_chapters(root):
     # A chapter's parent supplies macros, numbers and labels. This dependency
     # list also contains its siblings. None of them are included in that draft.
@@ -4629,6 +4657,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

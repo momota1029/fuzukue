@@ -155,7 +155,7 @@ pub(super) fn saved(
     let draft = status["draft"].as_str().context("同期先がありません")?;
     // Recover paths and ranges from the author's files. Never follow
     // leaves or substitute input text from a received map.
-    let mut book = Book::read_with_options(project, entry, true)?;
+    let book = Book::read_with_options(project, entry, true)?;
     let manifest = book.manifest(entry);
     // The watcher can race with a checkout between status() and reading
     // the expanded manuscript, including any parent macro definitions.
@@ -166,12 +166,6 @@ pub(super) fn saved(
             .all(|(path, digest)| { known.get(path).is_some_and(|saved| digest == saved) })),
         "原稿の構成が変わりました。再同期してください"
     );
-    if book.parent.is_some() {
-        // A chapter uses the parent's definitions but its own body. The
-        // parent's inclusion ranges index the unfiltered expansion.
-        book.leaves.retain(|leaf| leaf.path == entry);
-        book.inclusions.clear();
-    }
     let mut texts = BTreeMap::new();
     let mut revisions = BTreeMap::new();
     for leaf in book
