@@ -897,7 +897,7 @@ impl Document {
                 {
                     doc.evaluations.insert(decl.name.into());
                 }
-                doc.statements.alphabetic(decl.name, decl.body);
+                doc.statements.counter_format(&decl);
                 doc.define(&decl);
                 rest = decl.tail;
                 continue;
@@ -927,12 +927,11 @@ impl Document {
                         if let Some((target, after)) =
                             command(next.trim_start().trim_start_matches('=').trim_start())
                         {
+                            doc.statements.save_control(name, target);
                             if doc.macros.contains_key(target)
                                 && name.chars().all(|c| c.is_ascii_alphabetic())
                             {
                                 doc.aliases.insert(name.into(), target.into());
-                            } else {
-                                doc.statements.save_control(name, target);
                             }
                             rest = after;
                             continue;
@@ -1410,6 +1409,15 @@ impl Document {
             self.paragraph();
             self.emit(r"\noindent()");
             self.paragraph();
+        }
+    }
+    fn after_sequence(&mut self, rest: &str) {
+        // A jsclasses paragraph after a list is flush by default in
+        // Yumark. Preserve the blank line or explicit \par in the input.
+        if self.layout.js.is_some() && jsclasses::list_paragraph(rest) == Some(true) {
+            self.display_paragraph();
+        } else {
+            self.after_list_block(rest);
         }
     }
     fn display_paragraph(&mut self) {
@@ -3524,14 +3532,14 @@ impl Document {
                     {
                         if let Some((list, after)) = lists::Sequence::read(self, kind, tail) {
                             list.write(self, depth)?;
-                            self.after_list_block(after);
+                            self.after_sequence(after);
                             s = after;
                             continue;
                         }
                         if let Some((items, after)) = lists::macro_items(self, kind, tail) {
                             if let Some((list, "")) = lists::Sequence::read(self, kind, &items) {
                                 list.write(self, depth)?;
-                                self.after_list_block(after);
+                                self.after_sequence(after);
                                 s = after;
                                 continue;
                             }
@@ -3541,7 +3549,7 @@ impl Document {
                             .flatten()
                         {
                             items.write(self, depth, 0)?;
-                            self.after_list_block(after);
+                            self.after_sequence(after);
                             s = after;
                             continue;
                         }
@@ -5640,7 +5648,10 @@ impl Document {
                         let sans = cmd == "textsf"
                             && (self.layout.js.is_some() || self.layout.ams.is_some())
                             && !body.contains("\n\n");
-                        let face = if italic && cmd == "emph" && self.layout.ams.is_some() {
+                        let face = if italic
+                            && cmd == "emph"
+                            && (self.layout.ams.is_some() || self.layout.js.is_some())
+                        {
                             Some(r"\emph[")
                         } else if italic {
                             Some(r"\textit[")
@@ -5865,12 +5876,19 @@ impl Document {
                     } else {
                         "section"
                     };
-                    let short = if level == "ja" && self.statements.short_appendix(t) {
+                    let option = if level != "ja" {
+                        ""
+                    } else if let Some(rest) = statements::appendix_heading_settings(t) {
+                        next = rest;
+                        "heading_only=true, "
+                    } else if self.statements.heading_appendix() {
+                        "heading_only=true, "
+                    } else if self.statements.short_appendix(t) {
                         "short=true, "
                     } else {
                         ""
                     };
-                    self.emit(format!(r#"\appendix({short}"{level}")"#));
+                    self.emit(format!(r#"\appendix({option}"{level}")"#));
                     self.paragraph();
                 }
                 "\\" if !self.slides

@@ -232,6 +232,12 @@ preview.27 より後の開発版では、LaTeX の `article` の用紙と行送�
 | `\usepackage{fontspec}` | `xearticle(english=true, manuscript::get())` |
 | `\usepackage{xeCJK}` | `xearticle(manuscript::get())` |
 
+**書き出した LaTeX のエンジンは文書の種類に合わせます。**
+`xearticle` は、本文がすべて欧文でも `\usepackage{fontspec}` を保ちます。
+日本語の最後の一文字を消しても、引き続き XeLaTeX で組めます。
+pdfLaTeX で組む欧文原稿は `std::mark::js` の `article` を使います。
+Yumark からの直接プレビューにはどちらのエンジンも必要ありません。
+
 標準の欧文は Computer Modern の寸法を使い、再出力する LaTeX でもその書体を保ちます。
 プレビューと直接生成する PDF は、同梱の Latin Modern の字形を使います。
 `\usepackage[T1]{fontenc}` だけでは書体を切り替えません。
@@ -240,6 +246,40 @@ preview.27 より後の開発版では、LaTeX の `article` の用紙と行送�
 `parskip=0` と書くと、段落の間隔は 0 pt に固定されます。
 同じ名前でも、`use std::mark::article::*` で読み込んだ従来の `article` は文字数と行数を使う一般文書です。
 ブラウザーの文書設定に読み込む場合も、先頭の `use` 行を含めて原稿を開くと区別できます。
+
+#### 和文の付録で見出しと参照の番号を分ける
+
+`jsarticle` で「付録A」を見出しにだけ付けるときは、次のように書きます。
+本文で `付録` を付けるかどうかを参照ごとに選べます。
+
+```yu
+use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::*
+use std::mark::ams::theorem::*
+use std::mark::js::*
+use std::mark::print::*
+
+my lemma = newtheorem("補題", "lemma", "section")
+jsarticle(margin=19, folio="none", manuscript::get())
+
+...
+
+#:body 測定結果
+
+付録\number_ref:calc;の補題\number_ref:estimate;を使う。
+
+\appendix(heading_only=true, "ja")
+
+#:calc 計算
+
+\lemma(ref="estimate"):
+    $ || x ||_2 <= || x ||_1 $ が成り立つ。
+```
+
+見出しは「付録A 計算」、本文は「付録Aの補題A.1を使う。」になります。
+書き出す LaTeX では `\appendix` 以降の節番号と見出しの表示を分けます。
+相互参照を確定するには upLaTeX を 2 回実行します。
 
 #### 和文の AMS 論文
 
@@ -1069,6 +1109,11 @@ TeX ではそれぞれ `\\[0.4em]` と `\\[-2pt]` に戻ります。単位を省
 `$ X bot Y $` の `bot` は `top` と対になる単独の記号です。以前の変換で `\bot` が
 `perp` になっていた場合は、該当箇所を `bot` に直すか、元の TeX から取り込み直します。
 
+ノルムは、同じ縦棒でも元の TeX に合わせて間隔を変えます。
+`\sum_i\|x_i\|^2` は `sum_i || x_i ||^2`、
+`\sum_i\lVert x_i\rVert^2` は `sum_i lr(|| x_i ||)^2` です。
+最初の式では和記号と縦棒の間に細い空きが入ります。
+
 空集合は `\emptyset` を `emptyset`、`\varnothing` を `emptyset.alt` と書き分けます。
 添字でも `R_(emptyset.alt)` のように書けます。両者は字形と幅が違うので、
 元の記号を残すと推論線の長さや改行にも反映されます。
@@ -1602,6 +1647,10 @@ TeX の書き出しには `lstlisting` を使います。言語名や装飾の�
 本文と見出しの寄せ方が違うときは、見出し行にだけ `align` を付けます。
 行の途中で寄せ方が変わるときは `\cells:` の中でセルごとに指定します。
 `\cell()` は列の設定を引き継ぎ、内容を省くと空欄になります。
+
+和文の `jsarticle` では、`\emph{場合分け}` は `\emph[場合分け]` に、
+`\textit{反例}` は `\textit[反例]` に移ります。標準の書体では、前者で
+日本語がゴシック体になり、後者では明朝体のまま欧文だけが斜体になります。
 
 TeX の `\S4` は、見出しでも本文でも `\section_sign;4` に変換します。
 欧文の節記号と和文の `§4` を区別するためです。数字を変えても、

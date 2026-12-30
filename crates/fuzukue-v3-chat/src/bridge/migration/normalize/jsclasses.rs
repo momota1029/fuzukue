@@ -191,38 +191,47 @@ fn definition<'a>(s: &'a str, name: &str) -> Option<&'a str> {
 
 // After a display or list environment a single end of line continues
 // the preceding paragraph. Comments consume their own end of line.
-fn continuation(mut s: &str) -> Option<&str> {
+fn after_block(mut s: &str) -> (bool, &str) {
     let mut newline = false;
+    let mut paragraph = false;
     loop {
         s = s.trim_start_matches([' ', '\t', '\r']);
         if let Some(t) = s.strip_prefix('\n') {
-            if newline {
-                return None;
-            }
+            paragraph |= newline;
             newline = true;
             s = t;
         } else if s.starts_with('%') {
             let Some((_, t)) = s.split_once('\n') else {
-                return Some("");
+                return (paragraph, "");
             };
             s = t;
+        } else if let Some(("par", rest)) = super::command(s) {
+            paragraph = true;
+            s = rest;
         } else {
-            return (!matches!(super::command(s), Some(("par", _)))).then_some(s);
+            return (paragraph, s);
         }
     }
 }
 
 pub(super) fn new_paragraph(s: &str) -> bool {
-    continuation(s).is_none()
+    after_block(s).0
 }
 
 // LaTeX's \@endpetrue suppresses a paragraph indent only when prose
 // continues. Do not leave a pending \noindent in front of a heading,
 // a display, another environment or the end of the document.
 pub(super) fn continues_text(s: &str) -> bool {
-    let Some(rest) = continuation(s) else {
-        return false;
-    };
+    list_paragraph(s) == Some(false)
+}
+
+// None means there is no following prose to carry an indent signal.
+pub(super) fn list_paragraph(s: &str) -> Option<bool> {
+    let (new, rest) = after_block(s);
+    starts_text(rest).then_some(new)
+}
+
+fn starts_text(rest: &str) -> bool {
     if rest.starts_with('\\') {
         return matches!(
             super::command(rest),
@@ -246,6 +255,16 @@ pub(super) fn continues_text(s: &str) -> bool {
 
 #[test]
 fn paragraph_after_a_list_respects_blank_lines_and_comments() {
+    for s in [
+        "\n\n本文",
+        "\r\n% comment\r\n \r\n次",
+        r"\par \textbf{Text}",
+    ] {
+        assert_eq!(list_paragraph(s), Some(true), "{s:?}");
+    }
+    for s in ["\n\n\\begin{align}", "\n\\par\\section{Title}", "\n\n% end"] {
+        assert_eq!(list_paragraph(s), None, "{s:?}");
+    }
     for s in [
         "本文",
         "\r\nText.",
@@ -1811,23 +1830,27 @@ fn paired_display_glue_preserves_stretch_and_shrink() {
 }
 
 impl Japanese {
-    /// pTeX drops the endline after a Japanese character. LuaTeX-ja's
-    /// input callback also looks through final grouping braces before
-    /// TeX expands a font command. The output may already end in ']'.
+    /// pTeX also drops a soft endline after a Japanese character at
+    /// the end of a group. Inspect the input before a font command
+    /// becomes a marker. A literal space after the group is different.
     pub fn joined_line<'s>(
         js: Option<&Self>,
         input: &str,
         rendered: &str,
         line: &'s str,
     ) -> Option<&'s str> {
-        if !rendered.ends_with(japanese)
-            && !(js.is_some_and(|doc| doc.lua_engine)
-                && input
-                    .trim_end_matches([' ', '\t', '\r'])
-                    .trim_end_matches(['{', '}'])
-                    .ends_with(japanese))
-        {
-            return None;
+        if !rendered.ends_with(japanese) {
+            let input = input.trim_end_matches([' ', '\t', '\r']);
+            let last = if js.is_some_and(|doc| doc.lua_engine) {
+                input.trim_end_matches(['{', '}'])
+            } else if !js.is_some_and(|doc| doc.xe) && input.ends_with('}') {
+                input.trim_end_matches('}')
+            } else {
+                return None;
+            };
+            if !last.ends_with(japanese) {
+                return None;
+            }
         }
         let rest = after_control_word(line);
         if rest.len() == line.len() {

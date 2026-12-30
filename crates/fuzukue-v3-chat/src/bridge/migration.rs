@@ -2810,6 +2810,59 @@ Use \colorbox{warm}{$\partial_t u$} and \textcolor[RGB]{0,0,255}{$a\parallel b$}
     }
 
     #[test]
+    fn js_group_endlines_preserve_emphasis_and_explicit_spaces() -> Result<()> {
+        let input = r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\begin{document}
+\emph{場合分け．}
+  初めに\textit{反例}
+を示す。\textbf{結論} 本文。
+
+\emph{Remark}
+next word.
+
+\emph{前の段落．}
+
+後の段落。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\emph[場合分け．]初めに\textit[反例]を示す。\strong[結論] 本文。",
+                r"\emph[Remark] next word.",
+                "\\emph[前の段落．]\n\n後の段落。",
+            ],
+        )
+    }
+
+    #[test]
+    fn js_list_paragraphs_preserve_an_explicit_indent_after_the_last_item() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex]{jsarticle}
+\usepackage{enumitem,amsthm}
+\newtheorem{definition}{定義}
+\begin{document}
+\begin{definition}
+\begin{enumerate}
+\item[(1)] 初めの条件。
+\item[(2)] 次の条件。
+\end{enumerate}
+
+位数が零のときの条件。
+\end{definition}
+\begin{itemize}\item 別の条件。\end{itemize}
+この文は字下げしない。
+\begin{enumerate}\item 最後の項目。\end{enumerate}\par
+改段落。
+\end{document}",
+            &[
+                "    \\new_paragraph()\n\n    位数が零のときの条件。",
+                "\\noindent()\n\nこの文は字下げしない。",
+                "\\new_paragraph()\n\n改段落。",
+            ],
+        )
+    }
+
+    #[test]
     fn js_appendix_keeps_japanese_heading_and_short_counter_declarations() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsthm,amsmath,enumitem}
@@ -2840,6 +2893,66 @@ Use \colorbox{warm}{$\partial_t u$} and \textcolor[RGB]{0,0,255}{$a\parallel b$}
                 r"- \term[(ii)] 結論を得る。",
             ],
         )
+    }
+
+    #[test]
+    fn js_appendix_recognizes_a_saved_command_and_a_heading_only_prefix() -> Result<()> {
+        let input = r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,amsthm}
+\newtheorem{lemma}{補題}[section]
+\numberwithin{equation}{section}
+\makeatletter
+\let\savedApp=\appendix
+\renewcommand{\appendix}{\savedApp
+    \gdef\thesection{\@Alph\c@section}%
+    \gdef\@seccntformat##1{\expandafter\ifx\csname ##1\endcsname\section 付録\fi\csname the##1\endcsname\quad}}
+\makeatother
+\begin{document}
+\section{本文}\label{sec:body}
+詳細は付録\ref{app:demo}にある。付録\ref{sec:body}は本文への参照。
+\appendix
+\section{計算}\label{app:demo}
+\begin{lemma}\label{lem:a}主張。\end{lemma}
+\begin{equation}\label{eq:a}x=x.\end{equation}
+再び付録\ref{app:demo}の補題\ref{lem:a}を使う。番号は\ref{app:demo}。
+\end{document}";
+        for other in [
+            input.replace(r"\let\savedApp=\appendix", r"\let\savedApp=\relax"),
+            input.replace(r"\makeatother", r"\let\savedApp\relax\makeatother"),
+            input.replace(r"\section 付録", r"\section 資料"),
+            input.replace(r"\csname the", r"\csnamethe"),
+            input.replace(r"\quad}", r"\quad\relax}"),
+        ] {
+            let doc = normalize::Document::parse(&other, false)?;
+            assert!(doc.markers.iter().any(|m| m == r#"\appendix("ja")"#));
+        }
+        let (prefix, rest) = input.split_once(r"\makeatletter").unwrap();
+        let (_, body) = rest.split_once(r"\makeatother").unwrap();
+        let exported = format!("{prefix}{body}").replace(
+            r"\appendix",
+            r"\appendix
+\renewcommand{\thesection}{\Alph{section}}
+\makeatletter
+\renewcommand{\@seccntformat}[1]{%
+  \expandafter\ifx\csname #1\endcsname\section 付録\fi
+  \csname the#1\endcsname\quad}
+\makeatother",
+        );
+        let option = r#"\appendix(heading_only=true, "ja")"#;
+        for source in [input, exported.as_str()] {
+            let doc = normalize::Document::parse(source, false)?;
+            assert!(doc.markers.iter().any(|m| m == option), "{:?}", doc.markers);
+            verify_layout_fixture(
+                source,
+                &[
+                    option,
+                    r"詳細は付録\number_ref:sec_app_demo;にある。付録\number_ref:sec_body;",
+                    r"再び付録\number_ref:sec_app_demo;の補題",
+                    r"番号は\number_ref:sec_app_demo;。",
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -2912,7 +3025,7 @@ First.
             &[
                 "bar.v.double",
                 "inline(integral f",
-                "lr(|| D f ||)",
+                "|| D f ||_2^2",
                 "sum_i",
             ],
         )

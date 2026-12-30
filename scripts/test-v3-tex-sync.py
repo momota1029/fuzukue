@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 26
+    assert saved["reference_pdf"]["layout_version"] >= 27
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 25
+    old["reference_pdf"]["layout_version"] = 26
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -3401,6 +3401,48 @@ def brace_settings(root):
             request(sub, "clean", yu.name, "sync")
 
 
+def appendix_headings(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = r"""\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,amsthm}
+\newtheorem{lemma}{補題}[section]
+\makeatletter
+\let\savedApp=\appendix
+\renewcommand{\appendix}{\savedApp
+    \gdef\thesection{\@Alph\c@section}%
+    \gdef\@seccntformat##1{\expandafter\ifx\csname ##1\endcsname\section 付録\fi\csname the##1\endcsname\quad}}
+\makeatother
+\begin{document}
+\section{本文}\label{sec:body}
+付録\ref{app:a}を参照。 % preserve
+\appendix
+\section{計算}\label{app:a}
+\begin{lemma}\label{lem:a}
+\emph{結論}は $\sum_a\|U_{n,a}\|_2$ である。
+\end{lemma}
+\end{document}
+""".replace("\n", "\r\n").encode("utf8")
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    original = yu.read_text(encoding="utf8")
+    assert r'\appendix(heading_only=true, "ja")' in original, original
+    assert r"付録\number_ref:sec_app_a;" in original, original
+    assert r"\emph[結論]" in original and "sum_a || U_(n,a) ||_2" in original, original
+    change(tex, "本文", "導入")
+    change(yu, "結論", "評価")
+    request(root, "applied", yu.name, "sync")
+    expected = source.replace("本文".encode(), "導入".encode()).replace("結論".encode(), "評価".encode())
+    assert tex.read_bytes() == expected, tex.read_text(encoding="utf8")
+    assert yu.read_text(encoding="utf8") == original.replace("本文", "導入").replace("結論", "評価")
+    request(root, "clean", tex.name, "sync")
+    change(tex, r"\|U_{n,a}\|_2", r"\Vert V_{n,a}\Vert_2")
+    request(root, "applied", tex.name, "sync")
+    updated = yu.read_text(encoding="utf8")
+    assert "sum_a || V_(n,a) ||_2" in updated, updated
+    request(root, "clean", yu.name, "sync")
+
+
 def article_text_metrics(root):
     root.mkdir()
     tex, yu = root / "main.tex", root / "main.yu"
@@ -4547,6 +4589,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

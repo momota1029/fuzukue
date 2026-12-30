@@ -53,8 +53,10 @@ use std::collections::BTreeMap;
 // labels and the wrapping of missing listing paths into account.
 // Version 26 measures tabular* glue without magnifying the type,
 // article title lines and optical adjustments in the body.
+// Version 27 keeps unrounded line measures and TeX math advances,
+// and accounts for the author strut and the abstract's list spacing.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 26;
+const LAYOUT_VERSION: u64 = 27;
 
 #[derive(Deserialize)]
 struct Layout {

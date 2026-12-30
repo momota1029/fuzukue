@@ -18,7 +18,7 @@ permissions:
 env:
   APPS_REV: b6983ace09add316f3c07216e8cd5e7fec699c12
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: 2a9cfb1aaaa7abc8578280e44ad10f2e18008e39
+  YULANG_REV: b5ca62528e00bf4465378d4639452349553883d4
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -131,12 +131,19 @@ jobs:
             if [[ $RUNNER_OS == Windows ]]; then
               flags=(--config ../scripts/yulang-windows.toml)
             fi
-            cargo build --locked --release --target-dir ../target "${flags[@]}" -p yu-core --features pdf,syntax --example yumark_canvas
+            # Produce the same checked standard library that Yuami embeds
+            # in its native release. Each OS needs its own compiler image.
+            # Build the app, language server and canvas with identical core features.
+            args=(--locked --release --target-dir ../target "${flags[@]}" -p yu-core --features yu-core/pdf,yu-core/syntax)
+            headers="$RUNNER_TEMP/fuzukue.headers"
+            if [[ $RUNNER_OS == Windows ]]; then headers=$(cygpath -m "$headers"); fi
+            cargo run "${args[@]}" --example standard_headers -- "$headers"
+            YUAMI_STANDARD_HEADERS="$headers" cargo build "${args[@]}" -p yumark-app -p yulang-lsp \
+              --example yumark_canvas --bin yumark-app --bin yulang-lsp
             python=python3
             canvas=../target/release/examples/yumark_canvas
             if [[ $RUNNER_OS == Windows ]]; then python=python; canvas="$canvas.exe"; fi
             "$python" -B ../scripts/check-tex-canvas.py "$canvas"
-            cargo build --locked --release --target-dir ../target "${flags[@]}" -p yumark-app -p yulang-lsp
           )
           export FUZUKUE_RELEASE_TAG="$PREVIEW_TAG"
           export FUZUKUE_BUILD_ID="$GITHUB_RUN_ID"

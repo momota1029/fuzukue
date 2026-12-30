@@ -15,6 +15,7 @@ pub(super) struct Statements {
     aliases: BTreeMap<String, String>,
     reference_kinds: BTreeMap<String, String>,
     saved_controls: BTreeMap<String, String>,
+    heading_appendix: Option<String>,
     current_style: Option<String>,
     styles: BTreeMap<String, String>,
     designs: BTreeMap<String, design::Design>,
@@ -82,6 +83,58 @@ impl StepHeading {
         }
         opts
     }
+}
+
+// Compare literal TeX tokens, retaining control-word boundaries such as
+// \csname the... . Neither expansion nor a search for substrings is safe
+// when deciding whether a definition may be replaced by a class option.
+fn heading_format(body: &str, nested: bool) -> bool {
+    fn tokens(mut s: &str) -> impl Iterator<Item = &str> {
+        std::iter::from_fn(move || {
+            s = s.trim_start();
+            let n = match super::command(s) {
+                Some((_, rest)) => s.len() - rest.len(),
+                None => s.chars().next()?.len_utf8(),
+            };
+            let (head, rest) = s.split_at(n);
+            s = rest;
+            Some(head)
+        })
+    }
+    let pattern =
+        r"\expandafter\ifx\csname #1\endcsname\section 付録\fi\csname the#1\endcsname\quad";
+    if nested {
+        tokens(body).eq(tokens(&pattern.replace('#', "##")))
+    } else {
+        tokens(body).eq(tokens(pattern))
+    }
+}
+
+// In a re-import the two local definitions follow \appendix directly.
+// Consume both, or neither, so a different heading format stays visible.
+pub(super) fn appendix_heading_settings(text: &str) -> Option<&str> {
+    let section = super::declaration(text.trim_start())?;
+    if section.cmd != "renewcommand"
+        || section.name != "thesection"
+        || section.count != 0
+        || section.body.trim() != r"\Alph{section}"
+    {
+        return None;
+    }
+    let text = section.tail.trim_start().strip_prefix(r"\makeatletter")?;
+    let format = super::declaration(text.trim_start())?;
+    if format.cmd != "renewcommand"
+        || format.name != "@seccntformat"
+        || format.count != 1
+        || format.default.is_some()
+        || !heading_format(&super::strip_comments(format.body), false)
+    {
+        return None;
+    }
+    let ("makeatother", rest) = super::command(format.tail.trim_start())? else {
+        return None;
+    };
+    Some(rest)
 }
 
 impl Statements {
@@ -208,6 +261,61 @@ impl Statements {
         self.declarations.insert(kind.into(), (title, family));
     }
 
+    // A jsarticle can save \appendix, then restore plain letters in
+    // \thesection and move 付録 to \@seccntformat. Only recognize a
+    // literal wrapper around the saved command. Never execute its body.
+    pub(super) fn counter_format(&mut self, decl: &super::Declaration<'_>) {
+        self.alphabetic(decl.name, decl.body);
+        if self
+            .saved_controls
+            .get(decl.name)
+            .is_some_and(|s| s == "appendix")
+        {
+            self.saved_controls.remove(decl.name);
+        }
+        if decl.name != "appendix" {
+            return;
+        }
+        self.heading_appendix = None;
+        if decl.cmd != "renewcommand" || decl.count != 0 {
+            return;
+        }
+        let body = super::strip_comments(decl.body);
+        let Some((original, rest)) = super::command(body.trim_start()) else {
+            return;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(r"\gdef\thesection") else {
+            return;
+        };
+        let Some((number, rest)) = group(rest) else {
+            return;
+        };
+        let Some((format, tail)) = rest
+            .trim_start()
+            .strip_prefix(r"\gdef\@seccntformat##1")
+            .and_then(group)
+        else {
+            return;
+        };
+        if matches!(number.trim(), r"\@Alph\c@section" | r"\Alph{section}")
+            && tail.trim().is_empty()
+            && heading_format(format, true)
+            && self
+                .saved_controls
+                .get(original)
+                .is_some_and(|s| s == "appendix")
+        {
+            self.heading_appendix = Some(original.into());
+        }
+    }
+
+    pub(super) fn heading_appendix(&self) -> bool {
+        self.heading_appendix
+            .as_ref()
+            .and_then(|name| self.saved_controls.get(name))
+            .is_some_and(|target| target == "appendix")
+    }
+
     // Keep the jsarticle heading prefix but omit it from counters only
     // if every relevant section counter has the matching declaration.
     pub(super) fn short_appendix(&self, mut text: &str) -> bool {
@@ -234,7 +342,7 @@ impl Statements {
                 .all(|name| changed.contains(name))
     }
 
-    pub(super) fn alphabetic(&mut self, name: &str, value: &str) {
+    fn alphabetic(&mut self, name: &str, value: &str) {
         let Some(kind) = name.strip_prefix("the") else {
             return;
         };
@@ -266,9 +374,15 @@ impl Statements {
     // A preamble can save both halves of an environment under unrelated
     // control names. A later \let copies the saved meanings, not the names.
     pub(super) fn save_control(&mut self, name: &str, target: &str) {
+        if name == "appendix" {
+            self.heading_appendix = None;
+        }
         if !self.has(name) && !name.strip_prefix("end").is_some_and(|s| self.has(s)) {
             self.saved_controls.remove(name);
-            if self.has(target) || target.strip_prefix("end").is_some_and(|s| self.has(s)) {
+            if target == "appendix"
+                || self.has(target)
+                || target.strip_prefix("end").is_some_and(|s| self.has(s))
+            {
                 self.saved_controls.insert(name.into(), target.into());
             }
         }
