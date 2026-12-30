@@ -56,7 +56,7 @@ struct Plot<'a> {
     src: &'a str,
     styles: BTreeMap<&'a str, &'a str>,
     defaults: String,
-    scale: f64,
+    scale: [f64; 2],
     points: BTreeMap<String, Point>,
     named: BTreeMap<String, usize>,
     graph: Graph,
@@ -75,10 +75,12 @@ impl Plot<'_> {
             return Some(super::calc::eval(expr, None)? * self.graph.axes.units[i]);
         }
         num(s)
+            // A \foreach variable can expand to e.g. (2-0.5, -0.4).
+            .or_else(|| super::calc::eval(s, None))
             .map(|x| x * self.graph.axes.units[i])
             // Explicit dimensions bypass the x/y basis, but a scale on
             // the picture still transforms coordinates and circle radii.
-            .or_else(|| self.js.space(s).map(|n| f64::from(n) * self.scale))
+            .or_else(|| self.js.space(s).map(|n| f64::from(n) * self.scale[i]))
     }
     fn point(&self, name: &str) -> Option<Point> {
         let (spec, name) = option(name).unwrap_or(("", name));
@@ -302,7 +304,7 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
         body
     };
     let mut axes = Axes::new([js.mag() * CM; 2]);
-    let mut scale = 1.;
+    let mut scale = [1.; 2];
     let mut styles = BTreeMap::new();
     let mut defaults = String::new();
     for part in fields(spec, ',')? {
@@ -314,7 +316,7 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
         match k.trim() {
             "x" => axes.units[0] = js.axis(v)?,
             "y" => axes.units[1] = js.axis(v)?,
-            "scale" => scale = num(v)?,
+            key @ ("scale" | "xscale" | "yscale") => super::scale_axes(&mut scale, key, v)?,
             ">" if matches!(v, "Latex" | "Stealth") => (),
             "font" => defaults = format!("font={v}"),
             name => {
@@ -331,11 +333,11 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
             }
         }
     }
-    if !(0.05..=12.).contains(&scale) || axes.units.iter().any(|n| *n < 10.) {
+    if axes.units.iter().any(|n| *n < 10.) {
         return None;
     }
-    for u in &mut axes.units {
-        *u *= scale;
+    for (u, factor) in axes.units.iter_mut().zip(scale) {
+        *u *= factor;
     }
     if let Some(s) = styles.get("every node") {
         defaults = nodes::expand(&format!("{defaults},{s}"), &styles)?;
@@ -416,6 +418,58 @@ mod tests {
             code.contains(r"\ring(") && code.contains("1.4142, 0), 2)"),
             "{code}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn scaled_axes_keep_coordinates_and_text_in_the_source_units() -> Result<()> {
+        let src = r"\documentclass[11pt]{jsarticle}
+          \usepackage[truedimen,margin=23mm]{geometry}
+          \newif\ifnotes\notestrue
+          \begin{document}
+          \begin{tikzpicture}[xscale=0.55,yscale=0.5]
+            \fill[gray!25] (0,0) rectangle (2,4);
+            \draw (0,0)--(0,4)--(1,4)--(1,3)--(3,3)--(3,1.5)--(4,1.5)--(4,1)--(5,1)--(5,0)--cycle;
+            \draw[gray] (0,3)--(3,3);
+            \draw[dashed,thick] (2,-0.3)--(2,4.4) node[above]{\footnotesize $N$};
+            \foreach \i in {1,...,5} \node[font=\scriptsize] at (\i-0.5,-0.4) {$\lambda_{\i}$};
+            \draw[<-] (3.1,2.25)--(3.8,2.6) node[right,font=\scriptsize]{layer $3$};
+          \end{tikzpicture}
+          \end{document}";
+        let doc = Document::parse(src, false)?;
+        let code = doc.markers.join("\n");
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        assert!(
+            code.contains(r"\sketch(x=0.55, y=0.5, scale=1.095)"),
+            "{code}"
+        );
+        assert!(code.contains("(4.5, -0.4)"), "{code}");
+        assert!(code.contains("(3.8, 2.6), (3.1, 2.25)"), "{code}");
+        assert!(
+            code.contains(r#"side="right", size=7, (3.8, 2.6)"#),
+            "{code}"
+        );
+        assert!(doc.text.contains("layer"));
+        Ok(())
+    }
+
+    #[test]
+    fn scaled_axes_transform_radii_and_explicit_dimensions_once() -> Result<()> {
+        let src = r"\documentclass{jsarticle}
+          \begin{document}
+          \begin{tikzpicture}[scale=2,yscale=.25,xscale=.5]
+            \draw (0,0) circle (2cm);
+            \draw (1cm,2cm)--(2,1);
+          \end{tikzpicture}
+          \end{document}";
+        let doc = Document::parse(src, false)?;
+        let code = doc.markers.join("\n");
+        assert!(code.contains(r"\sketch(y=0.5)"), "{code}");
+        assert!(
+            code.contains(r"\oval(") && code.contains("(2, 2)"),
+            "{code}"
+        );
+        assert!(code.contains("(1, 2), (2, 1)"), "{code}");
         Ok(())
     }
 

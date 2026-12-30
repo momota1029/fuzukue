@@ -162,7 +162,20 @@ impl Document {
                 );
                 return Ok(true);
             }
-            let (units, scale) = if text.contains("true") || source.contains("true") {
+            // Only explicit TeX lengths bypass magnification. In particular,
+            // \notestrue and geometry's truedimen leave TikZ units alone.
+            let has_true_length = |s: &str| {
+                s.match_indices("true").any(|(at, _)| {
+                    let tail = s[at + 4..].trim_start();
+                    s[..at]
+                        .trim_end()
+                        .ends_with(|c: char| c.is_ascii_digit() || c == '.')
+                        && ["cm", "mm", "pt", "bp", "in", "ex"]
+                            .iter()
+                            .any(|u| tail.starts_with(u))
+                })
+            };
+            let (units, scale) = if has_true_length(text) || has_true_length(source) {
                 (js, 1.)
             } else {
                 (&js.unmagnified(), js.mag())

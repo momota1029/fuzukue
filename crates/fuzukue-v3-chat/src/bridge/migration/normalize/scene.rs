@@ -66,6 +66,20 @@ fn num(s: &str) -> Option<f64> {
     let n = s.trim().parse::<f64>().ok()?;
     (n.abs() <= 100.).then_some(n)
 }
+// TikZ applies these to both numeric and dimensioned coordinates, not to
+// line widths or node fonts. Repeated keys compose in the same picture.
+fn scale_axes(scale: &mut [f64; 2], key: &str, value: &str) -> Option<()> {
+    let factor = num(value)?;
+    for (i, k) in ["xscale", "yscale"].into_iter().enumerate() {
+        if key == k || key == "scale" {
+            scale[i] *= factor;
+            if !(0.05..=12.).contains(&scale[i]) {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
 fn pair(s: &str) -> Option<(&str, &str)> {
     let t = s.trim_start().strip_prefix('(')?;
     if let Some(t) = t.strip_prefix('$') {

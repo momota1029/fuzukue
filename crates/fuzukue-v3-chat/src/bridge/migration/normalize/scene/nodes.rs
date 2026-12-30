@@ -218,7 +218,7 @@ impl Graph {
         let clean = strip_comments(s);
         let (spec, s) = option(&clean).unwrap_or(("", &clean));
         let mut defs = BTreeMap::new();
-        let mut scale = 1.;
+        let mut scale = [1.; 2];
         let mut space = gaps(js, "1cm")?;
         for part in loops::fields(spec, ',')? {
             if part.is_empty() || part == ">=stealth" {
@@ -226,7 +226,7 @@ impl Graph {
             }
             let (key, v) = part.split_once('=')?;
             match key.trim() {
-                "scale" => scale = num(v)?,
+                key @ ("scale" | "xscale" | "yscale") => super::scale_axes(&mut scale, key, v)?,
                 "node distance" => space = gaps(js, v.trim())?,
                 key => {
                     let (body, "") = group(v)? else { return None };
@@ -237,10 +237,7 @@ impl Graph {
                 }
             }
         }
-        if !(0.05..=12.).contains(&scale) {
-            return None;
-        }
-        let axes = Axes::new([scale * js.mag() * CM; 2]);
+        let axes = Axes::new(scale.map(|k| k * js.mag() * CM));
         let coords = |s: &str| {
             let (x, y) = s.split_once(',')?;
             let p = [num(x)? * axes.units[0], -num(y)? * axes.units[1]];

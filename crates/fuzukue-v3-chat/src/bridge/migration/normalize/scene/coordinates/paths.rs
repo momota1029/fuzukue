@@ -7,6 +7,7 @@ use super::*;
 struct Brush {
     pen: Pen,
     arrow: i32,
+    reverse: bool,
     shorten: [i32; 2],
     tips: Option<&'static str>,
     pattern: &'static str,
@@ -88,6 +89,10 @@ impl Plot<'_> {
                 }
                 "<->" => b.tips = Some("both"),
                 "|<->|" => b.tips = Some("measure"),
+                "<-" | "{Latex}-" | "{Stealth}-" => {
+                    b.arrow = self.length("4.8pt")?;
+                    b.reverse = true;
+                }
                 "->" | "-{Latex}" | "-{Stealth}" => b.arrow = self.length("4.8pt")?,
                 _ if part.starts_with("-{Latex[") => {
                     let body = part.strip_prefix("-{Latex[length=")?.strip_suffix("]}")?;
@@ -249,11 +254,20 @@ impl Plot<'_> {
         let end = match name {
             "rectangle" => axes.at(self.point(args)?),
             "circle" => {
-                let r = self.coord(args, 0)?.round() as i32;
-                if !(1..=1_000_000).contains(&r) {
+                let radii = [self.coord(args, 0)?, self.coord(args, 1)?];
+                if radii
+                    .iter()
+                    .any(|n| !(1.0..=1_000_000.).contains(&n.round()))
+                {
                     return None;
                 }
-                pt(r)
+                if radii[0].round() == radii[1].round() {
+                    pt(radii[0].round() as i32)
+                } else {
+                    call = Call::new("oval");
+                    call.paint(b.pen, false);
+                    axes.pair(radii)
+                }
             }
             _ => {
                 let (x, y) = args.split_once(" and ")?;
@@ -280,7 +294,7 @@ impl Plot<'_> {
         let axes = self.graph.axes;
         // Shortening and paired arrows apply to the whole path. Only
         // handle a single straight segment between two known points.
-        let segment_only = b.tips.is_some() || b.shorten != [0; 2];
+        let segment_only = b.reverse || b.tips.is_some() || b.shorten != [0; 2];
         if s.trim_start().starts_with("plot") {
             if segment_only {
                 return None;
@@ -394,7 +408,11 @@ impl Plot<'_> {
                             axes.shape(c, &[p, q], b.pen)
                         } else {
                             // pos and midway below refer to the original path.
-                            axes.shape(b.line("segment", last), &b.segment(p, q)?, b.pen)
+                            let mut points = b.segment(p, q)?;
+                            if b.reverse {
+                                points.reverse();
+                            }
+                            axes.shape(b.line("segment", last), &points, b.pen)
                         };
                         self.push(cmd)?;
                     }
