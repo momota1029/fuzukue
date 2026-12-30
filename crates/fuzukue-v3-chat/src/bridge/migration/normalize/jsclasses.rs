@@ -1860,6 +1860,27 @@ impl Japanese {
             self.args.push(option.into());
         }
     }
+
+    /// A missing listing is shown as its path so it can be found later.
+    /// Plain url.sty can leave the entire path on one overfull line,
+    /// particularly when it contains an unbroken revision identifier.
+    pub(super) fn missing_listing_path(&mut self, path: &str) {
+        let measure = if self.columns {
+            self.measure * 0.5
+        } else {
+            self.measure
+        };
+        // The ASCII advance of cmtt10 and LM Mono is 0.525 em.
+        if path.len() as f64 * 0.525 * self.em() > measure
+            && path.contains(['/', '_', '.'])
+            && path
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"./_:-".contains(&c))
+            && !self.args.iter().any(|arg| arg == "xurl=true")
+        {
+            self.args.push("xurl=true".into());
+        }
+    }
 }
 
 #[test]

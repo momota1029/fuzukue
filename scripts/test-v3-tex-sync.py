@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 22
+    assert saved["reference_pdf"]["layout_version"] >= 25
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 20
+    old["reference_pdf"]["layout_version"] = 24
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -1666,6 +1666,37 @@ See \ref{P-sec:previous}.
     assert br'\external_ref("P-sec:previous","1")' in (root / draft).read_bytes()
     assert chapter.read_bytes() == revised and (root / entry).read_bytes() == original
     request(root, "clean", draft)
+
+
+def long_listing_path(root):
+    root.mkdir(parents=True)
+    path = "examples/" + "abc123" * 18 + "/trial.py"
+    tex, yu = root / "paper.tex", root / "paper.yu"
+    original = rf"""\documentclass[11pt]{{ltjsarticle}}
+\usepackage{{listings}}
+\begin{{document}}
+The source remains editable.
+
+\lstinputlisting[language=Python,firstline=2,lastline=2]{{{path}}}
+\end{{document}}
+""".encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text(encoding="utf8")
+    assert text.count("xurl=true") == 1 and path in text, text
+    request(root, "clean", yu.name, "sync")
+    code = root / path
+    code.parent.mkdir(parents=True)
+    code.write_bytes(b"skip this\nresult = 123\nskip this\n")
+    status = request(root, "tracked", yu.name, "status")
+    assert path in status["changed"]
+    request(root, "applied", yu.name, "sync")
+    restored = yu.read_text(encoding="utf8")
+    assert "xurl=" not in restored and path not in restored, restored
+    assert "result = 123" in restored and "skip this" not in restored, restored
+    assert tex.read_bytes() == original
+    assert not json.loads((root / "paper.yu.map.json").read_bytes())["project"]["pending"]
+    request(root, "clean", tex.name, "sync")
 
 
 def late_inputs(root):
@@ -4436,6 +4467,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

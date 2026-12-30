@@ -541,12 +541,36 @@ impl Document {
         self.paragraph();
         self.pending
             .push(format!("\\lstinputlisting[{options}]{{{path}}}"));
+        if let Some(js) = self.layout.js.as_mut() {
+            js.missing_listing_path(path);
+        }
         self.emit(format!("\\code(\"{}\")", quoted(&label, false)));
         self.notes
             .insert(format!("コードの参照先・引用範囲を確認: {label}"));
         self.paragraph();
         Ok(())
     }
+}
+
+#[test]
+fn missing_listing_enables_url_breaks_only_for_paths_wider_than_the_column() {
+    let path = format!("data/{}/trial.py", "abc123".repeat(18));
+    let read = |preamble: &str, source: &str| {
+        let tex = format!("\\documentclass{{ltjsarticle}}\n{preamble}\n\\begin{{document}}\n{source}\n\\end{{document}}");
+        let doc = Document::parse(&tex, false).unwrap();
+        doc.layout.js.unwrap().writer(&serde_json::Value::Null)
+    };
+    let input = format!("\\lstinputlisting{{{path}}}");
+    let twice = format!("{input}\n{input}");
+    assert_eq!(read("", &twice).matches("xurl=true").count(), 1);
+    assert_eq!(
+        read(r"\usepackage{xurl}", &twice)
+            .matches("xurl=true")
+            .count(),
+        1
+    );
+    assert!(!read("", r"\lstinputlisting{trial.py}").contains("xurl="));
+    assert!(!read("", &format!("\\texttt{{{path}}}")).contains("xurl="));
 }
 
 #[test]

@@ -49,8 +49,10 @@ use std::collections::BTreeMap;
 // local table spacing and centered captions beside pictures.
 // Version 24 uses the column's text and math sizes, the actual
 // section sign font and the glue surrounding longtable rows.
+// Version 25 takes LuaTeX's discretionary breaks in typewriter
+// labels and the wrapping of missing listing paths into account.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 24;
+const LAYOUT_VERSION: u64 = 25;
 
 #[derive(Deserialize)]
 struct Layout {
