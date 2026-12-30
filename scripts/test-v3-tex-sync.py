@@ -637,11 +637,13 @@ See \eqref{eq:pair} and \eqref{eq:long}. % coauthor
     We start here.
 
     $$:eq_pair
-        x & =k+1 \
-        y & =z-2
+        aligned(
+            x & =k+1;
+            y & =z-2
+        )
     $$
 
-    Done.""".encode() in original
+    Done.""".encode() in original, original
     assert r"""$$:eq_long
     multline(p+q+r,
       =h+j,
