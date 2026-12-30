@@ -24,6 +24,7 @@ require = common["require"]
 PROJECT = "原稿/study"
 THREAD = ":dialogue"
 MAX_WIRE = 32 << 20
+MAX_PDF_BYTES = 64 << 20  # fuzukue_v3::PDF_BYTES
 TYPES = set(("tex inc sty cls def bib bibtex png jpg jpeg py jl r m c h cc cpp hpp rs lean java "
              "js ts scala f f90 hs go rb sh sql lua").split())
 SKIP = {"target", "node_modules", "build", "dist", "out", "__pycache__", "fuzukue-backups"}
@@ -187,11 +188,34 @@ def call(address, op, expected, file=THREAD, **fields):
     request = json.dumps(dict(op=op, file=file, **fields), ensure_ascii=False).encode()
     with socket.create_connection(address, timeout=900) as sock, sock.makefile("rb") as stream:
         sock.sendall(len(request).to_bytes(4, "big") + request)
-        size = int.from_bytes(stream.read(4), "big")
-        if not 0 < size <= MAX_WIRE:
-            raise ValueError("サーバーから応答を受け取れません。")
-        answer = json.loads(stream.read(size))
-    if answer.get("result") != expected:
+        return read_reply(stream, expected)
+
+
+def read_reply(stream, expected):
+    header = stream.read(4)
+    size = int.from_bytes(header, "big")
+    if len(header) != 4 or not 0 < size <= MAX_WIRE:
+        raise ValueError("サーバーから応答を受け取れません。")
+    frame = stream.read(size)
+    if len(frame) != size:
+        raise ValueError("サーバーの応答が途中で切れました。")
+    answer = json.loads(frame)
+    result = answer.get("result")
+    if expected == "export_pdf" and result in ("export", "export_pdf"):
+        # Large exports follow the JSON frame on the same connection.
+        if result == "export_pdf":
+            count = answer["bytes"]
+            if type(count) is not int or not 0 < count <= MAX_PDF_BYTES:
+                raise ValueError("PDF のバイト数が不正です。")
+            pdf = stream.read(count)
+            if len(pdf) != count:
+                raise ValueError("PDF の受信が途中で切れました。")
+        else:
+            pdf = base64.b64decode(answer["bytes"], validate=True)
+        if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
+            raise ValueError("PDF を読み取れません。")
+        return pdf
+    if result != expected:
         raise ValueError(answer.get("message", "アプリの版を確認してください。"))
     return answer
 
@@ -312,10 +336,7 @@ def migrate(address, project, entry, number, row, local):
         raise ValueError("再読み込み後の原稿が一致しません。")
     row["reopened"] = True
     row["stage"] = "pdf"
-    result = call(address, "export", "export", file=file, base=known["source"], inputs=known["inputs"], format="pdf")
-    pdf = base64.b64decode(result["bytes"], validate=True)
-    if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
-        raise ValueError("PDF を読み取れません。")
+    pdf = call(address, "export", "export_pdf", file=file, base=known["source"], inputs=known["inputs"], format="pdf")
     preview = project.parent.parent / "preview" / entry.with_suffix(".pdf")
     preview.parent.mkdir(parents=True, exist_ok=True)
     with preview.open("xb") as out:

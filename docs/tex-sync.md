@@ -45,6 +45,18 @@ Yuami の CLI で `.yu` だけから TeX を作ると `sec_app_calc` と `lem_bo
 通常の対話と同じく、原稿の隣や `output/` などの参照 PDF を探します。
 preview.24 以降では、選んだ原稿と同じ階層の `.temp/原稿名.pdf` もコピーします。ほかの隠しファイルは対象外です。
 
+**preview.28 の移行で PDF の受信だけが止まる場合**
+
+出力 PDF が 20 MiB を超えると、preview.28 の Mac カード編集版に同梱した診断スクリプトが
+`pdf` の段階で止まることがあります。`report.json` の `saved` と `reopened` がともに
+`true` なら、原稿はすでに保存され、再読み込みも完了しています。作業コピーを開き、［執筆］から PDF を書き出せます。
+
+移行時の PDF 書き出しも試すには、`Fuzukue Card Editor` フォルダーを複製し、複製先の
+`diagnose-v3-migration.py` だけを[修正版](../scripts/diagnose-v3-migration.py)に置き換えます。
+GitHub ではファイルの「Download raw file」を使います。`.app` の中は変更しません。
+複製先で `TeXを移行.command` を開き、既存の作業コピーがある場合は［新しく移行］を選びます。
+修正版はサーバーの上限の 64 MiB まで受け取れます。編集を続けるときは、変更を保存したほうの作業コピーを開いてください。
+
 最初の作業コピーは `~/Fuzukue TeX` に作ります。次の一括移行では名前に日時が付きます。
 結果は `documents/study`、PDF は `preview`、保存・再読み込み・PDF 書き出しの成否は
 `report.json` に入ります。`local-only.txt` は原稿の名前や本文を含むため、手元で確認します。

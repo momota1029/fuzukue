@@ -12,6 +12,8 @@ macOS 15 以降と Python 3.9 以降が必要です。このプレビューは�
 | Apple Silicon（M シリーズ） | [カード編集版をダウンロード](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.28/fuzukue-cards-macos-arm64.tar.gz) |
 | Intel | [カード編集版をダウンロード](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.28/fuzukue-cards-macos-x86_64.tar.gz) |
 
+TeX を移行する場合は、[原本を保存したまま試す手順と、20 MiB を超える PDF の受信方法](tex-sync.md#mac-で元のフォルダーを変えずに試す)をご覧ください。
+
 1. Mac に合う `.tar.gz` をダウンロードし、展開します。GitHub へのログインは不要です。
 2. `Fuzukue Card Editor` を原稿や Git の管理外に置き、フォルダ内の **`カードを編集.command`** を開きます。同梱ファイルは一緒に置いてください。
 3. 初回だけ、複製する場所を選びます。原稿を一つ試すなら、その原稿の `harness` を選びます。複数をまとめるなら `writing` を含む親フォルダを選びます。

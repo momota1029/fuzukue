@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Exercise the bundled Finder launcher with local TeX sources and a test picker."""
 import argparse
+import base64
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -64,8 +67,43 @@ def plot_pdf():
     return pdf + refs + b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n" % len(pdf) + b"%%EOF\n"
 
 
+def verify_pdf_replies(kit):
+    read = runpy.run_path(str(kit / "diagnose-v3-migration.py"))["read_reply"]
+
+    def frame(result, data):
+        header = json.dumps({"result": result, "bytes": data}).encode()
+        return len(header).to_bytes(4, "big") + header
+
+    pdf = plot_pdf()
+    inline = frame("export", base64.b64encode(pdf).decode())
+    binary = frame("export_pdf", len(pdf)) + pdf
+    stream = io.BytesIO(inline + binary + inline)
+    for _ in range(3):
+        assert read(stream, "export_pdf") == pdf
+    assert stream.read() == b""
+
+    for data in (inline[:3], inline[:-1], frame("export", "bad!"),
+                 frame("export_pdf", -1), frame("export_pdf", (64 << 20) + 1),
+                 frame("export_pdf", str(len(pdf))), frame("export_pdf", True),
+                 binary[:-1], binary.replace(b"%PDF-", b"other"),
+                 binary.replace(b"%%EOF", b"other"), frame("export_tex_zip", 4) + b"PK\x03\x04"):
+        try:
+            read(io.BytesIO(data), "export_pdf")
+        except ValueError:
+            continue
+        raise AssertionError("invalid transfer accepted")
+    stream = io.BytesIO(binary)
+    try:
+        read(stream, "snapshot")
+    except ValueError:
+        assert stream.read() == pdf
+    else:
+        raise AssertionError("received a PDF for a non-export request")
+
+
 def verify(kit, base):
     kit = kit.resolve()
+    verify_pdf_replies(kit)
     original = base / "original"
     folder = original / "論文 1"
     folder.mkdir(parents=True)
