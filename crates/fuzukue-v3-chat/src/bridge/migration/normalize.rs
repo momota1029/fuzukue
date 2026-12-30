@@ -2353,6 +2353,26 @@ impl Document {
                     }
                     let end_paragraph = part.trim_end().ends_with(r"\par");
                     let content = part.trim_end().trim_end_matches(r"\par").trim();
+                    // A table can be the entire argument of a size and
+                    // colour group. Do not let the group turn into an
+                    // empty paragraph or leak its style into the next one.
+                    if !self.slides
+                        && !bold
+                        && point_size.is_none()
+                        && self.layout.dimensions().is_some()
+                    {
+                        if let Some(ink) = color {
+                            let face = size.unwrap_or(self.body_face.0);
+                            if let Some((mut table, _)) = tables::Table::sized(self, content, face)
+                                .filter(|(_, rest)| rest.trim().is_empty())
+                            {
+                                table.inherit_ink(ink);
+                                table.write(self, depth)?;
+                                s = tail;
+                                continue;
+                            }
+                        }
+                    }
                     // A color declaration around a whole theorem affects
                     // its heading and the final proof mark too. Leave the
                     // body structured, including nested displays and labels.
@@ -2802,7 +2822,15 @@ impl Document {
                 // (including our generated markers) into a literal block.
                 let at_line_start = |text: &str| {
                     let left = text.trim_end_matches([' ', '\t']);
-                    left.is_empty() || left.ends_with(['\n', '\u{e001}'])
+                    // A visible section sign already occupies this line.
+                    // Its number and period cannot introduce a list.
+                    let sign = left
+                        .strip_suffix('\u{e001}')
+                        .and_then(|s| s.rsplit_once('\u{e000}'))
+                        .and_then(|(_, s)| s.parse::<usize>().ok())
+                        .and_then(|id| self.markers.get(id))
+                        .is_some_and(|s| s == r"\section_sign;");
+                    left.is_empty() || left.ends_with(['\n', '\u{e001}']) && !sign
                 };
                 let prefix = match c {
                     '.' if s.starts_with(". ")
@@ -5955,7 +5983,10 @@ impl Document {
                 "," => self.emit(r"\thinspace()"),
                 ":" | ">" => self.emit(r"\medspace()"),
                 ";" => self.emit(r"\thickspace()"),
-                "S" => self.text.push('§'),
+                "S" | "textsection" => {
+                    self.emit(r"\section_sign;");
+                    next = jsclasses::after_control_word(t);
+                }
                 "enlargethispage" if group(t.trim_start_matches('*')).is_some() => {
                     let (size, after) = group(t.trim_start_matches('*')).unwrap();
                     next = after;

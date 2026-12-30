@@ -4692,6 +4692,96 @@ Last section.
     }
 
     #[test]
+    fn section_sign_keeps_the_latin_face_in_headings_and_running_text() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\begin{document}
+\section*{\S4. Examples}
+See \S 4 and \textsection{}5. Keep §6.
+\end{document}",
+            &[
+                r"\section_title[\section_sign;4. Examples]",
+                r"See \section_sign;4 and \section_sign;5. Keep §6.",
+            ],
+        )
+    }
+
+    #[test]
+    fn column_styles_follow_named_columns_and_nested_preamble_declarations() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,11pt,a4paper,landscape]{jsarticle}
+\usepackage[truedimen,a4paper,landscape,margin=14mm]{geometry}
+\usepackage{longtable,array,xcolor}
+\definecolor{memo}{RGB}{20,90,200}
+\newcolumntype{B}{>{\raggedright\arraybackslash}p{0.60\linewidth}}
+\newcolumntype{M}{>{\raggedright\arraybackslash\leavevmode\color{memo}\small}p{0.35\linewidth}}
+\begin{document}
+\begin{longtable}{BM}
+First & Blue \\
+\multicolumn{2}{l}{Wide} \\
+Next & Note \\
+\end{longtable}
+\end{document}",
+            &[
+                r#"\table(centered=false, long="c")[l:60%,l:35%]"#,
+                r##"\column_style(2, size=9, color="#145AC8")"##,
+                r"\row[First & Blue]",
+                r#"\multicolumn(2, "left")"#,
+                r"\row[Next & Note]",
+            ],
+        )
+    }
+
+    #[test]
+    fn column_styles_inherit_the_color_around_a_table_but_not_the_next_one() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{array,xcolor}
+\definecolor{memo}{RGB}{20,90,200}
+\begin{document}
+{\color{memo}\small
+\begin{tabular}{@{}p{0.5\linewidth}>{\color[RGB]{200,40,40}}l@{}}
+Left & Right \\
+\end{tabular}}
+
+Following.
+\begin{tabular}{ll}
+Normal & Black \\
+\end{tabular}
+\end{document}",
+            &[
+                r"\table(size=9, centered=false, left=0, right=0)[50%,l]",
+                r##"\column_style(1, color="#145AC8")"##,
+                r##"\column_style(2, color="#C82828")"##,
+                r"\row[Left & Right]",
+                r"\table(centered=false)[l,l]",
+                r"\row[Normal & Black]",
+            ],
+        )
+    }
+
+    #[test]
+    fn column_styles_in_ams_tables_reimport_the_generated_array_template() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{array,xcolor}
+\begin{document}
+\begin{tabular}{>{\small}l>{\color[RGB]{20,90,200}}r}
+First & Blue \\
+Next & Note \\
+\end{tabular}
+\end{document}",
+            &[
+                "column_style, shortstack",
+                r"\column_style(1, size=9)",
+                r##"\column_style(2, color="#145AC8")"##,
+                r"\row[First & Blue]",
+                r"\row[Next & Note]",
+            ],
+        )
+    }
+
+    #[test]
     fn longtable_macro_rows_keep_trailing_empty_cells_and_space_after_rules() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
@@ -4706,6 +4796,7 @@ Last section.
 \divider
 \entry{Three}{After}
 \entry{\color{fix}$x+y$}{Plain}
+\entry{\leavevmode\color{fix}$x-y$}{Inline}
 \end{longtable}
 \end{document}",
             &[
@@ -4715,7 +4806,9 @@ Last section.
                 "space_after=",
                 "Two & Note",
                 "Three & After",
-                r"\textcolor(200,40,40)[$ x+y $] & Plain",
+                r"\textcolor(200,40,40):",
+                r"\in_text[$ x+y $]",
+                r"\textcolor(200,40,40)[$ x-y $] & Inline",
             ],
         )
     }

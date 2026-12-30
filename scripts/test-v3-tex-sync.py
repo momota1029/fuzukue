@@ -2140,6 +2140,68 @@ See \eqref{eq:scale}. % keep this comment
     request(root, "clean", yu.name)
 
 
+def section_signs(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = r"""\documentclass[uplatex,dvipdfmx]{jsarticle}
+\begin{document}
+\section*{\S4. Examples}
+See \S4. Keep §6. % sign
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text().count(r"\section_sign;4") == 2, yu.read_text()
+    change(yu, r"See \section_sign;4", r"See \section_sign;8")
+    change(tex, "Examples", "Methods")
+    request(root, "applied", yu.name, "sync")
+    expected = source.replace(br"See \S4", br"See \S8").replace(b"Examples", b"Methods")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    assert r"\section_sign;4. Methods" in yu.read_text()
+    assert r"See \section_sign;8. Keep §6." in yu.read_text()
+    request(root, "clean", tex.name, "sync")
+
+
+def column_styles(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = br"""\documentclass[uplatex,dvipdfmx,11pt,a4paper,landscape]{jsarticle}
+\usepackage[truedimen,a4paper,landscape,margin=14mm]{geometry}
+\usepackage{longtable,array,xcolor}
+\definecolor{memo}{RGB}{20,90,200}
+\newcolumntype{B}{>{\raggedright\arraybackslash}p{0.60\linewidth}}
+\newcolumntype{M}{>{\raggedright\arraybackslash\leavevmode\color{memo}\small}p{0.35\linewidth}}
+\begin{document}
+\begin{longtable}{BM}
+One & Note \\ % first
+Two & More \\
+\end{longtable}
+\end{document}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    style = r'\column_style(2, size=9, color="#145AC8")'
+    assert yu.read_text().count(style) == 1, yu.read_text()
+    change(yu, "One & Note", "One & Local")
+    change(tex, "Two & More", "Two & Remote")
+    request(root, "applied", yu.name, "sync")
+    expected = source.replace(b"One & Note", b"One & Local").replace(b"Two & More", b"Two & Remote")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    assert "Two & Remote" in yu.read_text() and yu.read_text().count(style) == 1
+    request(root, "clean", tex.name)
+    change(yu, style, r'\column_style(2, size=8, color="#2F5980")')
+    request(root, "applied", yu.name, "sync")
+    expected = expected.replace(b"{20,90,200}", b"{47,89,128}").replace(br"\small", br"\footnotesize")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    request(root, "clean", tex.name)
+    change(tex, r"\footnotesize", r"\small")
+    change(tex, "Two & Remote", "Three & Third")
+    request(root, "applied", tex.name, "sync")
+    assert r'\column_style(2, size=9, color="#2F5980")' in yu.read_text(), yu.read_text()
+    assert "Three & Third" in yu.read_text()
+    request(root, "clean", yu.name)
+
+
 def macro_table_rows(root):
     root.mkdir()
     tex, yu = root / "main.tex", root / "main.yu"
@@ -4374,6 +4436,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

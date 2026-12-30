@@ -76,10 +76,57 @@ impl Format {
 
 pub(super) struct Table {
     spec: String,
+    columns: Vec<ColumnStyle>,
     rows: Vec<Line>,
     caption: Option<String>,
     in_center: bool,
     notes: BTreeSet<&'static str>,
+}
+
+#[derive(Default)]
+struct ColumnStyle {
+    size: Option<u8>,
+    color: Option<[u8; 3]>,
+}
+
+impl ColumnStyle {
+    fn read(&mut self, doc: &Document, mut s: &str) {
+        // Only the declarations in >{...} apply to an entire column.
+        // Skip nested arguments so a colour inside a macro argument
+        // cannot accidentally become the default for all later rows.
+        while !s.trim_start().is_empty() {
+            s = s.trim_start();
+            if let Some((name, tail)) = command(s) {
+                if name == "color" {
+                    if let Some((color, after)) =
+                        super::theme::color_argument(&doc.text[..doc.preamble_end], tail)
+                    {
+                        self.color = color;
+                        s = after;
+                        continue;
+                    }
+                } else if let Some(size) = font(name) {
+                    self.size = Some(size);
+                }
+                s = tail;
+            } else if let Some((_, tail)) = group(s) {
+                s = tail;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn declaration(&self, index: usize) -> Option<String> {
+        let mut parts = vec![];
+        if let Some(n) = self.size {
+            parts.push(format!("size={n}"));
+        }
+        if let Some([r, g, b]) = self.color {
+            parts.push(format!("color=\"#{r:02X}{g:02X}{b:02X}\""));
+        }
+        (!parts.is_empty()).then(|| format!("\\column_style({index}, {})", parts.join(", ")))
+    }
 }
 
 struct Line {
@@ -96,6 +143,7 @@ struct TableCell {
     qr: Option<String>,
     text: String,
     marker: Option<String>,
+    block_ink: Option<[u8; 3]>,
     align: Option<&'static str>,
     size: Option<u8>,
 }
@@ -213,6 +261,7 @@ impl TableCell {
             qr: None,
             text: text.to_owned(),
             marker: None,
+            block_ink: None,
             align: None,
             size: None,
         };
@@ -281,12 +330,13 @@ impl TableCell {
         Some((1, cell))
     }
 
-    fn scoped_ink(&mut self, doc: &Document) {
+    fn scoped_ink(&mut self, doc: &Document, paragraph: bool) {
         // An alignment cell is a TeX group of its own. Keep a leading
         // colour declaration local, including when its only child is
         // an inline formula. The normal textcolour path resolves both
         // named colours and explicit xcolor models.
         let text = self.text.trim_start();
+        let vertical = paragraph && !text.starts_with(r"\leavevmode");
         let text = text
             .strip_prefix(r"\leavevmode")
             .unwrap_or(text)
@@ -299,7 +349,13 @@ impl TableCell {
         else {
             return;
         };
-        if super::inline_color_body(body, false) {
+        if vertical && !body.trim().is_empty() && super::inline_color_body(body, false) {
+            // In a p column an initial colour declaration precedes
+            // the first baseline. Keep it on the paragraph, while a
+            // declaration after \leavevmode is an inline colour.
+            self.block_ink = Some([r, g, b]);
+            self.text = body.trim_start().to_string();
+        } else if super::inline_color_body(body, false) {
             self.text = format!(r"\textcolor[RGB]{{{r},{g},{b}}}{{{}}}", body.trim_start());
         }
     }
@@ -307,6 +363,7 @@ impl TableCell {
     fn explicit(&self) -> bool {
         let s = &self.text;
         self.marker.is_some()
+            || self.block_ink.is_some()
             || self.qr.is_some()
             || s.contains(r"\newline")
             || s.contains(r"\linebreak")
@@ -537,6 +594,12 @@ fn expand_rows(
 }
 
 impl Table {
+    pub(super) fn inherit_ink(&mut self, ink: [u8; 3]) {
+        for col in &mut self.columns {
+            col.color.get_or_insert(ink);
+        }
+    }
+
     // A size declaration before tabcolsep applies to the table, not to
     // an empty inline group on the preceding line. Probe on local state
     // so an unsupported table can still follow the ordinary fallback.
@@ -693,6 +756,8 @@ impl Table {
             .strip_suffix("@{}")
             .map_or((pad, cols), |s| (0, s));
         let mut names = vec![];
+        let mut columns = vec![];
+        let mut column = ColumnStyle::default();
         let mut bold = 0u32;
         let mut align = "";
         let mut bars = 0u32;
@@ -707,6 +772,9 @@ impl Table {
                         bold |= 1 << names.len();
                     }
                     if c == '>' {
+                        if !doc.slides {
+                            column.read(doc, style);
+                        }
                         align = if style.contains(r"\raggedleft") {
                             "r:"
                         } else if style.contains(r"\centering") {
@@ -779,6 +847,9 @@ impl Table {
                     cols = t;
                 }
                 _ => return None,
+            }
+            if names.len() > columns.len() {
+                columns.push(std::mem::take(&mut column));
             }
             align = "";
             if names.len() > 24 {
@@ -976,7 +1047,10 @@ impl Table {
                 let (span, mut cell) =
                     TableCell::parse(doc, raw, column, bold & (1 << column) != 0, natural)?;
                 if !doc.slides {
-                    cell.scoped_ink(doc);
+                    cell.scoped_ink(
+                        doc,
+                        !natural && cell.marker.is_none() && columns[column].color.is_none(),
+                    );
                 }
                 if !natural && cell.marker.is_none() && !prefix.is_empty() {
                     cell.align = side(prefix.trim_end_matches(':'));
@@ -1047,6 +1121,7 @@ impl Table {
             Self {
                 rows,
                 spec,
+                columns,
                 caption,
                 in_center: doc.slides && center,
                 notes,
@@ -1066,6 +1141,12 @@ impl Table {
             doc.paragraph();
         }
         doc.emit(format!("\\table{}{{", self.spec));
+        for (i, column) in self.columns.iter().enumerate() {
+            if let Some(declaration) = column.declaration(i + 1) {
+                doc.paragraph();
+                doc.emit(declaration);
+            }
+        }
         for mut line in self.rows {
             doc.paragraph();
             let mut options = vec![];
@@ -1132,12 +1213,20 @@ impl Table {
                 let inline = multiline
                     && math(body)
                         .is_some_and(|(open, _, _, t)| matches!(open, "$" | r"\(") && t.is_empty());
-                if inline {
-                    doc.emit(r"\in_text[");
-                }
-                doc.render(body, depth + 1)?;
-                if inline {
-                    doc.emit("]");
+                let write = |doc: &mut Document| -> Result<()> {
+                    if inline {
+                        doc.emit(r"\in_text[");
+                    }
+                    doc.render(body, depth + 1)?;
+                    if inline {
+                        doc.emit("]");
+                    }
+                    Ok(())
+                };
+                if let Some(ink) = cell.block_ink {
+                    doc.color_block(ink, write)?;
+                } else {
+                    write(doc)?;
                 }
                 if cell.size.is_some() {
                     doc.paragraph();

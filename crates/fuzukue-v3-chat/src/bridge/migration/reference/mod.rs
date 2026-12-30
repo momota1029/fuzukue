@@ -47,8 +47,10 @@ use std::collections::BTreeMap;
 // size-dependent article list and alignment skips.
 // Version 23 measures stacked scripts, article paragraph stretch,
 // local table spacing and centered captions beside pictures.
+// Version 24 uses the column's text and math sizes, the actual
+// section sign font and the glue surrounding longtable rows.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 23;
+const LAYOUT_VERSION: u64 = 24;
 
 #[derive(Deserialize)]
 struct Layout {

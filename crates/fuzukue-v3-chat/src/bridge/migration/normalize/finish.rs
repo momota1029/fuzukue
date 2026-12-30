@@ -197,6 +197,7 @@ impl Document {
             let mut names = vec!["*", "table", "row", "cells", "cell"];
             for (marker, name) in [
                 (r"\aligned_cell(", "aligned_cell"),
+                (r"\column_style(", "column_style"),
                 (r"\multicolumn(", "multicolumn"),
             ] {
                 if self.markers.iter().any(|s| s.starts_with(marker)) {
@@ -632,6 +633,7 @@ impl Document {
                 r"\backmatter(",
                 r"\cell(",
                 r"\aligned_cell(",
+                r"\column_style(",
                 r"\multicolumn(",
                 r"\shortstack(",
                 r"\vspace(",
