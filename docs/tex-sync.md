@@ -235,6 +235,9 @@ preview.27 より後の開発版では、LaTeX の `article` の用紙と行送�
 標準の欧文は Computer Modern の寸法を使い、再出力する LaTeX でもその書体を保ちます。
 プレビューと直接生成する PDF は、同梱の Latin Modern の字形を使います。
 `\usepackage[T1]{fontenc}` だけでは書体を切り替えません。
+欧文の `article` で `parskip` を省くと、段落の間隔は通常 0 pt で、
+ページを揃えるときに LaTeX 標準の `0pt plus 1pt` と同じ伸びを使えます。
+`parskip=0` と書くと、段落の間隔は 0 pt に固定されます。
 同じ名前でも、`use std::mark::article::*` で読み込んだ従来の `article` は文字数と行数を使う一般文書です。
 ブラウザーの文書設定に読み込む場合も、先頭の `use` 行を含めて原稿を開くと区別できます。
 
@@ -1565,6 +1568,12 @@ TeX の書き出しには `lstlisting` を使います。言語名や装飾の�
 `\small\resizebox{\textwidth}{!}{...}` の中にある表は、たとえば 10pt の AMS 原稿では
 `\table(width=100, size=9)[l,r,r]:` として取り込みます。幅は本文幅に対する百分率です。
 引数なしの定義でまとめて読み込んだ行も、セルごとに編集できます。
+長い表の直前の `\small` と `\renewcommand{\arraystretch}{1.12}` は
+その表の `size` と `stretch` に移します。列を埋める前に改行した行では、
+不足した列を空欄で補います。2 列の表なら `\row[One & ]` と書けます。
+`gap` は行の最小の深さを増やし、`space_after` は行とその下の罫線の後に
+余白を加えます。単位はいずれも mm です。`\noalign{\vskip 4pt}` の余白は
+`space_after` に移し、再出力した TeX では `\addlinespace` で表します。
 幅を指定した列の各セルに同じ寄せ方が書かれている場合は、列にまとめます。
 たとえば、すべてのセルに `\raggedright` がある `p{.18\textwidth}` は `l:18%` になります。
 本文と見出しの寄せ方が違うときは、見出し行にだけ `align` を付けます。

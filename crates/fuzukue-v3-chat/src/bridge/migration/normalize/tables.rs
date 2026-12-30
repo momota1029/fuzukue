@@ -281,6 +281,29 @@ impl TableCell {
         Some((1, cell))
     }
 
+    fn scoped_ink(&mut self, doc: &Document) {
+        // An alignment cell is a TeX group of its own. Keep a leading
+        // colour declaration local, including when its only child is
+        // an inline formula. The normal textcolour path resolves both
+        // named colours and explicit xcolor models.
+        let text = self.text.trim_start();
+        let text = text
+            .strip_prefix(r"\leavevmode")
+            .unwrap_or(text)
+            .trim_start();
+        let Some(("color", tail)) = command(text) else {
+            return;
+        };
+        let Some((Some([r, g, b]), body)) =
+            super::theme::color_argument(&doc.text[..doc.preamble_end], tail)
+        else {
+            return;
+        };
+        if super::inline_color_body(body, false) {
+            self.text = format!(r"\textcolor[RGB]{{{r},{g},{b}}}{{{}}}", body.trim_start());
+        }
+    }
+
     fn explicit(&self) -> bool {
         let s = &self.text;
         self.marker.is_some()
@@ -339,7 +362,17 @@ fn expand_columns(doc: &Document, mut text: &str) -> Option<String> {
 fn expand_row<'s>(doc: &Document, token: &str, t: &'s str) -> Option<(String, &'s str)> {
     let (n, body) = doc.macros.get(token)?;
     if *n > 9 || !body.contains('&') || !body.contains(r"\\") {
-        return (*n == 0 && body.starts_with(r"\hline")).then(|| (r"\hline ".into(), t));
+        if *n != 0 || !body.starts_with(r"\hline") {
+            return None;
+        }
+        // A separator macro may add vertical glue *after* its rule.
+        // Preserve that boundary until we know the table's local units.
+        let text = if rule(body).1.starts_with(r"\noalign") {
+            body.as_str()
+        } else {
+            r"\hline"
+        };
+        return Some((format!("{text} "), t.strip_prefix("{}").unwrap_or(t)));
     }
     // A data file can define a whole run of rows without parameters.
     // Expand once before splitting on &, including a leading rule.
@@ -515,7 +548,7 @@ impl Table {
         let previous = std::mem::replace(&mut doc.body_face.0, size);
         let result = match cmd {
             "begin" => group(t)
-                .filter(|(kind, _)| matches!(*kind, "tabular" | "tabularx"))
+                .filter(|(kind, _)| matches!(*kind, "tabular" | "tabularx" | "longtable"))
                 .and_then(|(kind, rest)| Self::read(doc, rest, kind)),
             "resizebox" => Self::resized(doc, t),
             _ => None,
@@ -863,29 +896,55 @@ impl Table {
         }
         let mut rows: Vec<Line> = vec![];
         let mut alignments = vec![None; count];
-        for (raw, gap) in table_entries(&body) {
-            let mut s = raw.trim_start();
-            if let Some(("addlinespace", t)) = command(s).filter(|_| doc.slides) {
-                let (val, tail) = option(t).unwrap_or(("0.5em", t));
-                let em = if size == 11 { 10.95 } else { f64::from(size) };
-                let bp = if let Some(n) = val.trim().strip_suffix("ex") {
-                    n.parse::<f64>().ok()? * em * (4. / 9.) * 72. / 72.27
-                } else if let Some(n) = val.trim().strip_suffix("em") {
-                    n.parse::<f64>().ok()? * em * 72. / 72.27
-                } else {
-                    layout::points(val)?
-                };
-                let prev = rows.last_mut()?;
-                if prev.space_after.is_some() || !(0. ..=144.).contains(&bp) {
-                    return None;
-                }
-                prev.space_after = Some(jsclasses::decimal(bp * 25.4 / 72.));
-                s = tail;
+        let gap_bp = |text: &str| {
+            if let Some(js) = js {
+                js.front_length(text, size)
+            } else if let Some(factor) = text.trim().strip_suffix("em") {
+                Some(factor.trim().parse::<f64>().ok()? * f64::from(size) * 72. / 72.27)
+            } else {
+                layout::points(text)
             }
-            let (mut before, s) = rule(s);
+        };
+        for (raw, gap) in table_entries(&body) {
+            let (mut before, mut s) = rule(raw.trim_start());
             if kind == "longtable" && head == Some((rows.len(), before)) && before != "none" {
                 rows.last_mut()?.after = before;
                 before = "none";
+            }
+            // The gap follows the preceding row and its optional rule.
+            // The exporter spells this \addlinespace even when the source
+            // used \noalign{\vskip ...}. Resolve local units only once.
+            if let Some((cmd @ ("noalign" | "addlinespace"), tail)) = command(s) {
+                let (dim, tail) = if cmd == "noalign" {
+                    let (skip, tail) = group(tail)?;
+                    (skip.trim().strip_prefix(r"\vskip")?.trim(), tail)
+                } else {
+                    option(tail).unwrap_or(("0.5em", tail))
+                };
+                let bp = if doc.slides && cmd == "addlinespace" {
+                    let em = if size == 11 { 10.95 } else { f64::from(size) };
+                    if let Some(n) = dim.trim().strip_suffix("ex") {
+                        n.parse::<f64>().ok()? * em * (4. / 9.) * 72. / 72.27
+                    } else if let Some(n) = dim.trim().strip_suffix("em") {
+                        n.parse::<f64>().ok()? * em * 72. / 72.27
+                    } else {
+                        layout::points(dim)?
+                    }
+                } else {
+                    gap_bp(dim)?
+                };
+                if !(0. ..=144.).contains(&bp) {
+                    return None;
+                }
+                let prev = rows.last_mut()?;
+                if prev.space_after.is_some() || before != "none" && prev.after != "none" {
+                    return None;
+                }
+                if before != "none" {
+                    prev.after = before;
+                }
+                prev.space_after = Some(jsclasses::decimal(bp * 25.4 / 72.));
+                (before, s) = rule(tail);
             }
             if s.trim().is_empty() {
                 if before != "none" {
@@ -916,11 +975,24 @@ impl Table {
                 let natural = matches!(names[column].trim_matches('|'), "l" | "c" | "r");
                 let (span, mut cell) =
                     TableCell::parse(doc, raw, column, bold & (1 << column) != 0, natural)?;
+                if !doc.slides {
+                    cell.scoped_ink(doc);
+                }
                 if !natural && cell.marker.is_none() && !prefix.is_empty() {
                     cell.align = side(prefix.trim_end_matches(':'));
                 }
                 cells.push(cell);
                 column += span;
+            }
+            // TeX accepts a row ending before the last column. This is
+            // common in paragraph columns with \arraybackslash: a \\
+            // in the first macro argument can end a row on its own.
+            // Keep the next line's cells in their original columns.
+            if !doc.slides {
+                while column < count {
+                    cells.push(TableCell::parse(doc, "", column, false, false)?.1);
+                    column += 1;
+                }
             }
             if column != count
                 || (doc.slides
@@ -930,13 +1002,7 @@ impl Table {
                 return None;
             }
             let gap = gap.and_then(|text| {
-                let bp = if let Some(js) = js {
-                    js.front_length(text, size)?
-                } else if let Some(factor) = text.trim().strip_suffix("em") {
-                    factor.trim().parse::<f64>().ok()? * f64::from(size) * 72. / 72.27
-                } else {
-                    layout::points(text)?
-                };
+                let bp = gap_bp(text)?;
                 (bp.abs() <= 144.).then(|| jsclasses::decimal(bp * 25.4 / 72.))
             });
             rows.push(Line {

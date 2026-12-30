@@ -45,8 +45,10 @@ use std::collections::BTreeMap;
 // rules, separate equation tags and named skips before headings.
 // Version 22 measures inference rules, the two empty sets, and the
 // size-dependent article list and alignment skips.
+// Version 23 measures stacked scripts, article paragraph stretch,
+// local table spacing and centered captions beside pictures.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 22;
+const LAYOUT_VERSION: u64 = 23;
 
 #[derive(Deserialize)]
 struct Layout {

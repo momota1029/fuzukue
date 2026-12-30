@@ -1364,7 +1364,13 @@ impl Japanese {
                 param(&mut args, "height", depth / MM, -1.);
             }
         }
-        param(&mut args, "parskip", parskip / pt, 0.);
+        if latin && setting(s, r"\setlength", r"\parskip").is_some() {
+            // article.cls gives the default zero skip a point of stretch.
+            // Keep an explicit, rigid zero distinct from an omitted skip.
+            param(&mut args, "parskip", parskip / pt, -1.);
+        } else {
+            param(&mut args, "parskip", parskip / pt, 0.);
+        }
         if setting(s, r"\setlength", r"\parindent").is_some() {
             param(&mut args, "parindent", indent / pt, -1.);
         }
@@ -1979,6 +1985,10 @@ fn jsclasses_article_chooses_fonts_from_active_declarations_only() {
     };
     let cm = "article(manuscript::get())";
     assert_eq!(writer(""), cm);
+    assert_eq!(
+        writer(r"\setlength{\parskip}{0pt}"),
+        "article(parskip=0, manuscript::get())"
+    );
     assert_eq!(writer(r"\usepackage[T1]{fontenc}"), cm);
     assert_eq!(
         writer(r"\newcommand{\unused}{\usepackage{lmodern,fontspec,xeCJK}}"),

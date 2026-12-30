@@ -2323,7 +2323,6 @@ impl Document {
                 "varsubsetneq" => self.text.push_str(r"\subsetneq "),
                 "varsupsetneq" => self.text.push_str(r"\supsetneq "),
                 "Pr" | "deg" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
-                "varnothing" => self.atom(" emptyset.alt "),
                 "left" => {
                     if let Some((rows, tail)) = alignment::right_cases(t) {
                         self.atom(" rcases(");

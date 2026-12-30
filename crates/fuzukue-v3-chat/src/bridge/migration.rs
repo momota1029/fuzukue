@@ -3545,6 +3545,29 @@ After the list.
     }
 
     #[test]
+    fn empty_set_subscripts_survive_the_equation_and_label() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,amssymb}
+\newcommand{\SepScale}{\operatorname{SepScale}}
+\newcommand{\vL}{\boldsymbol L}
+\begin{document}
+\begin{equation}\label{eq:positive}
+\SepScale_{N,\varnothing}(X;\vL_\varnothing\mid Y)=S_\emptyset
+\end{equation}
+式\eqref{eq:positive}．
+\end{document}",
+            &[
+                "$$:eq_positive",
+                r"\SepScale;_(N,emptyset.alt)",
+                r"\vL;_emptyset.alt mid Y",
+                "=S_emptyset",
+                r"\paren_ref:eq_positive;",
+            ],
+        )
+    }
+
+    #[test]
     fn mathpar_keeps_named_rules_and_their_premises_in_one_display() -> Result<()> {
         let input = r"\documentclass[11pt]{article}
 \usepackage{mathpartir}
@@ -4664,6 +4687,90 @@ Last section.
                 "\\cell()\n\n        \\textcolor(255,0,0)[\\scriptsize[Paragraph]]",
                 r"\textcolor(0,0,255)[\sans_serif[New]]",
                 r"\textcolor(0,0,255)[\sans_serif[Another]]",
+            ],
+        )
+    }
+
+    #[test]
+    fn longtable_macro_rows_keep_trailing_empty_cells_and_space_after_rules() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{longtable,array,xcolor}
+\definecolor{fix}{RGB}{200,40,40}
+\newcolumntype{B}{>{\raggedright\arraybackslash}p{0.6\linewidth}}
+\newcommand{\entry}[2]{#1 & #2\\[4pt]}
+\newcommand{\divider}{\hline\noalign{\vskip4pt}}
+\begin{document}
+\begin{longtable}{Bp{0.3\linewidth}}
+\entry{One\\Two}{Note}
+\divider
+\entry{Three}{After}
+\entry{\color{fix}$x+y$}{Plain}
+\end{longtable}
+\end{document}",
+            &[
+                r#"\table(centered=false, long="c")[l:60%,30%]"#,
+                "One & ",
+                r#"below="line""#,
+                "space_after=",
+                "Two & Note",
+                "Three & After",
+                r"\textcolor(200,40,40)[$ x+y $] & Plain",
+            ],
+        )
+    }
+
+    #[test]
+    fn longtable_keeps_exported_addlinespace_on_the_row_above() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{longtable,booktabs}
+\begin{document}
+\begin{longtable}{ll}
+One & Note \\[4pt]
+\hline
+\addlinespace[3.98506bp]
+Two & After \\
+\addlinespace[4pt]
+Three & Last \\
+\end{longtable}
+\end{document}",
+            &[
+                r#"below="line", gap=1.539394, space_after=1.53939"#,
+                "One & Note",
+                r"\row(space_after=1.539394)[Two & After]",
+                r"\row[Three & Last]",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_local_size_and_stretch_follow_a_longtable_only() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{array,longtable}
+\begin{document}
+Before.
+\begingroup
+\small
+\renewcommand{\arraystretch}{1.12}
+\begin{longtable}{|ll|}
+Heading & Comment \\
+\endhead
+One & Two \\
+\end{longtable}
+\endgroup
+After.
+\begin{tabular}{ll}
+Three & Four \\
+\end{tabular}
+\end{document}",
+            &[
+                r#"\table(size=9, centered=false, stretch=1.12, grid=true, long="c", repeat=1)"#,
+                "One & Two",
+                "After.",
+                r"\table(centered=false)[l,l]",
+                "Three & Four",
             ],
         )
     }

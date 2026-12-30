@@ -2108,6 +2108,71 @@ An observation.
     request(root, "clean", yu.name)
 
 
+def empty_set_indices(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = br"""\documentclass{amsart}
+\usepackage{amssymb}
+\newcommand{\SepScale}{S}
+\newcommand{\vL}{L}
+\begin{document}
+\begin{equation}\label{eq:scale}
+\SepScale_{N,\varnothing}(X;\vL_\varnothing\mid Y) = S_\emptyset
+\end{equation}
+See \eqref{eq:scale}. % keep this comment
+\end{document}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text()
+    assert text.count("emptyset.alt") == 2 and text.count("emptyset") == 3, text
+    assert r"\literal" not in text and r"\paren_ref:eq_scale;" in text, text
+    assert tex.read_bytes() == source
+    change(yu, "emptyset.alt", "emptyset")
+    change(yu, "emptyset.alt", "emptyset")
+    request(root, "applied", yu.name, "sync")
+    expected = source.replace(br"\varnothing", br"\emptyset")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    request(root, "clean", tex.name)
+    change(tex, r"\vL_\emptyset", r"\vL_\varnothing")
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text().count("emptyset.alt") == 1, yu.read_text()
+    request(root, "clean", yu.name)
+
+
+def macro_table_rows(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = br"""\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{longtable,array,xcolor}
+\definecolor{fix}{RGB}{200,40,40}
+\newcolumntype{B}{>{\raggedright\arraybackslash}p{0.6\linewidth}}
+\newcommand{\entry}[2]{#1 & #2\\[4pt]}
+\newcommand{\divider}{\hline\noalign{\vskip4pt}}
+\begin{document}
+\begin{longtable}{Bp{0.3\linewidth}}
+\entry{One\\Two}{Note}
+\divider
+\entry{\color{fix}Three}{After} % preserve
+\end{longtable}
+\end{document}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    initial = yu.read_text()
+    for part in (r'\table(centered=false, long="c")', 'One & ', 'Two & Note', 'space_after=', 'Three'):
+        assert part in initial, initial
+    change(yu, "Two & Note", "Two & Edit")
+    change(tex, "{After}", "{Later}")
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == source.replace(b"{Note}", b"{Edit}").replace(b"{After}", b"{Later}"), tex.read_bytes()
+    assert "Later" in yu.read_text()
+    change(tex, r"One\\Two", r"First\\Second")
+    request(root, "applied", yu.name, "sync")
+    assert "First & " in yu.read_text() and "Second & Edit" in yu.read_text()
+    request(root, "clean", tex.name)
+
+
 def spanning_cells(root):
     root.mkdir()
     tex = root / "main.tex"
@@ -4309,6 +4374,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
