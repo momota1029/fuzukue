@@ -1124,7 +1124,9 @@ preview.25 では、AMS 数式の寸法や日本語の見出しが変わった�
 
 preview.26 は座標の版を 4 と記録します。preview.27 では、改行、改ページ、AMS の見出しや
 図表の配置、和文と文中数式の字幅の変更に合わせて `reference_pdf.layout_version` を 14 に更新します。
-版が 13 以下、または版の記録がないときは、前回と同じ参照 PDF がある場合に同期で再計測します。
+preview.27 より後の開発版では、和文の見出し、上下の空き、文献番号の幅と数式中の
+三点リーダーの間隔に合わせて版を 15 に更新します。
+座標の版が古いか記録がないときは、前回と同じ参照 PDF がある場合に同期で再計測します。
 一度更新した後は、変更のない原稿を同期しても再計測しません。
 
 PDF が移動した場合や、同名の別の版に置き換わった場合は、元の記録を残します。
@@ -1384,7 +1386,8 @@ AMS の `quote` と `quotation` は段落を含む引用のまま編集できま
 
 長い識別子は元の改行規則で書き分けます。
 `\texttt{sec:auxiliary-claim}` を取り込んだ `\typewriter("sec:auxiliary-claim")` は
-語の途中で区切りません。`\nolinkurl{sec:auxiliary-claim}` に対応する
+語の途中で区切りません。preview.27 より後の開発版では `\verb|spaceMap_preserves_distance|`
+のような長い識別子にも `\typewriter` を使います。`\nolinkurl{sec:auxiliary-claim}` に対応する
 `\code("sec:auxiliary-claim")` はコロンの直後で改行できます。
 AMS 原稿で `\usepackage{xurl}` を使うと `amsart(xurl=true, manuscript::get())` になり、
 URL 内の英数字にも改行候補が増えます。文書設定の［数式・字間］からも切り替えられます。

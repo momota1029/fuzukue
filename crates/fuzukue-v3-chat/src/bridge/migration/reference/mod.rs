@@ -29,8 +29,10 @@ use std::collections::BTreeMap;
 // Version 12 includes roman text in the optical width of inline math.
 // Version 14 includes optical sans math and keeps the native placement
 // order when a table or figure moves ahead of a paragraph's last lines.
+// Version 15 includes jsclasses headings, bibliography widths, vertical
+// skips and TeX's optical spacing for three-dot math symbols.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 14;
+const LAYOUT_VERSION: u64 = 15;
 
 #[derive(Deserialize)]
 struct Layout {
