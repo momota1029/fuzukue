@@ -838,7 +838,9 @@ fn text_edits(
     };
     for op in changes {
         if tex {
-            if let Some(patch) = formula::operand_gap(&old, &reverse, op) {
+            if let Some(patch) = formula::operand_gap(&old, &reverse, op)
+                .or_else(|| beamer::item_pause(&old, &reverse, op))
+            {
                 patches.push(patch);
                 continue;
             }

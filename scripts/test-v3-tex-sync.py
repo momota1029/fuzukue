@@ -2919,6 +2919,35 @@ def stock_slide_math(root):
     assert tex.read_bytes() == deck
     request(numbered, "clean", tex.name)
 
+    # Editing an overlay must not rewrite the surrounding list. In
+    # particular keep the CRLFs, the comment and the next item's indent.
+    steps = br"""\begin{frame}{Steps}
+  \begin{enumerate}
+    \setcounter{enumi}{8}
+    \item First
+    \item[(*)] Hold
+    \item Last % keep this
+    \pause
+    \item Next
+  \end{enumerate}
+\end{frame}
+"""
+    listed = deck.replace(br"\end{document}", steps + br"\end{document}").replace(b"\n", b"\r\n")
+    tex.write_bytes(listed)
+    request(numbered, "applied", tex.name, "sync")
+    baseline = yu.read_bytes()
+    assert br'\item_label("(*)")Hold' in baseline and br"\item_at(9)First" in baseline
+    pause = b"        \\pause()\n\n"
+    assert baseline.count(pause) == 1
+    yu.write_bytes(baseline.replace(pause, b""))
+    request(numbered, "applied", yu.name, "sync")
+    assert tex.read_bytes() == listed.replace(b"    \\pause\r\n", b"")
+    request(numbered, "clean", tex.name)
+    yu.write_bytes(baseline)
+    request(numbered, "applied", yu.name, "sync")
+    assert tex.read_bytes() == listed
+    request(numbered, "clean", tex.name)
+
 
 def switched_slides(root):
     root.mkdir()

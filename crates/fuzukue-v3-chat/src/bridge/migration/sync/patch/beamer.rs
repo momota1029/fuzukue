@@ -1,8 +1,73 @@
-//! Project the stock Beamer math switch directly from the generated
-//! header. Printing the two decks can change the representation of every
-//! frame, even when the only edit is to the math font.
+//! Keep the author's Beamer theme declarations and list formatting.
 use super::super::super::syntax::{document_commands, group, option};
-use super::{BTreeMap, Leaf, Patch};
+use super::{BTreeMap, Correspondence, DiffOp, Leaf, Patch, Token};
+
+// The printer puts a pause before an item on its own line. Match the
+// author's item indentation or keep a compact list on a single line.
+pub(super) fn item_pause(
+    old: &[Token<'_>],
+    reverse: &Correspondence<'_>,
+    change: DiffOp,
+) -> Option<Patch> {
+    let before = change.old_range();
+    let after = change.new_range();
+    let add = match (&old[before.clone()], &reverse.new[after.clone()]) {
+        ([], [p]) if p.value == r"\pause" => true,
+        ([p], []) if p.value == r"\pause" => false,
+        _ => return None,
+    };
+    let item = reverse.hits.get(before.end).copied().flatten()?;
+    let next = reverse.raw[item];
+    if next.math
+        || next.value != r"\item"
+        || old[before.end].value != next.value
+        || reverse.new.get(after.end)?.value != next.value
+    {
+        return None;
+    }
+    let leaf = &reverse.leaves[next.leaf];
+    let src = reverse.files.get(&leaf.path)?;
+    let (start, end, text) = if add {
+        let line = src[..next.offset]
+            .rsplit_once('\n')
+            .map_or(0, |(s, _)| s.len() + 1);
+        let indent = &src[line..next.offset];
+        let text = if indent.trim_matches([' ', '\t']).is_empty() && line >= leaf.start {
+            let newline = if src[..line].ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            format!("\\pause{newline}{indent}")
+        } else {
+            "\\pause ".to_owned()
+        };
+        (next.offset, next.offset, text)
+    } else {
+        let pos = reverse.hits[before.start]?;
+        let pause = reverse.raw[pos];
+        if pos + 1 != item || pause.leaf != next.leaf || pause.value != r"\pause" {
+            return None;
+        }
+        // Only take the whole line if nothing else is on it. A trailing
+        // comment or an inline pause stays with the ordinary token edit.
+        let start = src[..pause.offset].trim_end_matches([' ', '\t']).len();
+        let rest = src[pause.end()..next.offset].trim_start_matches([' ', '\t']);
+        let tail = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))?;
+        if start < leaf.start || start > 0 && !src[..start].ends_with('\n') {
+            return None;
+        }
+        (start, next.offset - tail.len(), String::new())
+    };
+    Some(Patch {
+        path: leaf.path.clone(),
+        start,
+        end,
+        text,
+    })
+}
 
 // The native theme generator emits a single-line slide_font immediately
 // before manuscript::get(). All other settings must remain byte-identical.
@@ -163,4 +228,45 @@ fn only_literal_math_themes_can_be_removed() {
     ] {
         assert!(patch(unsupported, false).is_none(), "{unsupported}");
     }
+}
+
+#[test]
+fn editing_a_pause_keeps_item_spacing() -> anyhow::Result<()> {
+    let shown = "\\item Red\n  \\item Blue";
+    let stepped = "\\item Red\n  \\pause\n  \\item Blue";
+    for (plain, pause) in [
+        ("    \\item Red\n", "    \\pause\n"),
+        ("\t\\item Red\r\n", "\t\\pause\r\n"),
+        ("\\item Red ", "\\pause "),
+        ("\\item Red % note\n", "    \\pause\n"),
+    ] {
+        let indent = match plain {
+            _ if plain.ends_with(' ') => "",
+            _ if plain.starts_with('\t') => "\t",
+            _ => "    ",
+        };
+        let next = format!("{indent}\\item Blue");
+        let first = format!("{plain}{next}");
+        let second = format!("{plain}{pause}{next}");
+        for (from, to, src, want) in [
+            (shown, stepped, &first, &second),
+            (stepped, shown, &second, &first),
+        ] {
+            let path = String::from("part.tex");
+            let files = BTreeMap::from([(path.clone(), src.clone())]);
+            let leaves = [Leaf {
+                path,
+                start: 0,
+                end: src.len(),
+            }];
+            let patches =
+                super::transfer(from, to, &files, &leaves, true, &serde_json::Value::Null)?;
+            let mut actual = src.clone();
+            for p in patches.into_iter().rev() {
+                actual.replace_range(p.start..p.end, &p.text);
+            }
+            assert_eq!(&actual, want);
+        }
+    }
+    Ok(())
 }
