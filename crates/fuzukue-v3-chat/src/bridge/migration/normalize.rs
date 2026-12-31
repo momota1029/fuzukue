@@ -2844,6 +2844,7 @@ impl Document {
                         &input[..input.len() - s.len()],
                         &self.text,
                         s,
+                        &self.macros,
                     ) {
                         s = rest;
                         continue;

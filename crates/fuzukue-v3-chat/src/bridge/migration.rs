@@ -1256,6 +1256,44 @@ New paragraph
     }
 
     #[test]
+    fn japanese_soft_endline_before_an_inline_macro_keeps_the_word_together() -> Result<()> {
+        fn gap<'a>(text: &'a str, previous: &str) -> &'a str {
+            // A style is a marker until the final Yumark pass.
+            let (_, tail) = text.split_once(previous).unwrap();
+            tail.split_once('\u{e000}').unwrap().0
+        }
+        let body = r"\newcommand{\keyterm}[1]{\textbf{#1}}
+\begin{document}
+\begin{frame}{Test}
+近似に
+  \keyterm{「向き」}を加える。
+
+同じ行に \keyterm{空白}を入れる。
+
+段落で
+
+  \keyterm{改行}
+
+English
+  \keyterm{words}
+\end{frame}
+\end{document}";
+        let source = format!("\\documentclass[dvipdfmx]{{beamer}}\n{body}");
+        for tex in [&source, &source.replace('\n', "\r\n")] {
+            let doc = normalize::Document::parse(tex, false)?;
+            assert!(doc.markers.iter().any(|s| s == r"\strong["));
+            assert_eq!(gap(&doc.text, "近似に"), "");
+            assert_eq!(gap(&doc.text, "同じ行に"), " ");
+            assert!(gap(&doc.text, "段落で").matches('\n').count() >= 2);
+            assert!(gap(&doc.text, "English").contains('\n'));
+        }
+        let xe = format!("\\documentclass{{beamer}}\n\\usepackage{{xeCJK}}\n{body}");
+        let doc = normalize::Document::parse(&xe, false)?;
+        assert!(gap(&doc.text, "近似に").contains('\n'));
+        Ok(())
+    }
+
+    #[test]
     fn japanese_body_crlf_has_the_same_inline_join_as_lf() -> Result<()> {
         for class in ["amsart", "jsarticle"] {
             let tex = format!(

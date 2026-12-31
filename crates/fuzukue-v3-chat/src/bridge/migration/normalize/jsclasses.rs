@@ -1857,6 +1857,7 @@ impl Japanese {
         input: &str,
         rendered: &str,
         line: &'s str,
+        macros: &std::collections::BTreeMap<String, (usize, String)>,
     ) -> Option<&'s str> {
         if !rendered.ends_with(japanese) {
             let input = input.trim_end_matches([' ', '\t', '\r']);
@@ -1875,32 +1876,40 @@ impl Japanese {
         if rest.len() == line.len() {
             return None;
         }
-        // Retain the boundary for blocks, labels and blank lines.
+        // Retain the boundary for blocks, labels and blank lines. A
+        // one-argument wrapper like \newcommand{\key}[1]{\textbf{#1}}
+        // starts the same inline run as the wrapped command. Check its
+        // definition without expanding arbitrary macros during lookahead.
+        let style = |name: &str| {
+            matches!(
+                name,
+                "textup"
+                    | "textbf"
+                    | "textit"
+                    | "textsf"
+                    | "texttt"
+                    | "textrm"
+                    | "textnormal"
+                    | "emph"
+                    | "underline"
+                    | "mbox"
+            )
+        };
         let inline = rest.starts_with(|c: char| c.is_ascii_alphanumeric())
             || rest.starts_with(r"\(")
             || rest.starts_with('$') && !rest.starts_with("$$")
-            || matches!(
-                super::command(rest),
-                Some((
-                    "textup"
-                        | "textbf"
-                        | "textit"
-                        | "textsf"
-                        | "texttt"
-                        | "textrm"
-                        | "textnormal"
-                        | "emph"
-                        | "nolinkurl"
-                        | "url"
-                        | "href"
-                        | "hyperref"
-                        | "pageref"
-                        | "ref"
-                        | "underline"
-                        | "mbox",
-                    _
-                ))
-            );
+            || super::command(rest).is_some_and(|(name, _)| {
+                style(name)
+                    || matches!(
+                        name,
+                        "nolinkurl" | "url" | "href" | "hyperref" | "pageref" | "ref"
+                    )
+                    || macros.get(name).is_some_and(|(arity, body)| {
+                        *arity == 1
+                            && super::command(body.trim())
+                                .is_some_and(|(cmd, arg)| style(cmd) && arg.trim() == "{#1}")
+                    })
+            });
         (rest.starts_with(japanese) || inline && !js.is_some_and(|doc| doc.xe)).then_some(rest)
     }
 
