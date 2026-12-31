@@ -412,6 +412,11 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `x\bmod n` | `$ x bmod n $` |
 | `b\mod{n}`、`b\pmod{n}` | `$ b modulo(n) $`、`$ b pmod(n) $` |
 | `\operatorname{mod}` | `$ op("mod") $` |
+| `{\genfrac{[}{]}{0pt}{}{n}{k}}_{q}` | `$ brack(n,k)_(q) $` |
+
+角括弧で囲む二項係数 `brack(n,k)` は、TeX に書き出すと `\genfrac{[}{]}{0pt}{}{n}{k}` になります。
+再度取り込んでも添字は係数全体に付きます。第4引数に `0`、`1`、`2`、`3` がある場合は
+それぞれ `display`、`inline`、`script`、`scriptscript` で大きさを保ちます。
 
 `iff`、`implies`、`impliedby` では、長い二重矢印の両側に 5mu ずつ空きを加えます。
 `\Longleftrightarrow` などの矢印には従来の `arrow.l.r.double.long` などを使います。

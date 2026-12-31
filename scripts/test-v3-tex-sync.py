@@ -733,6 +733,8 @@ Reduce $x\bmod n$ and $(x+1)\bmod(n+1)$. % author
 Compare $a\equiv b\mod{p}$ with $c\equiv d\pmod{p}$ or $a\operatorname{mod} n$.
 
 Another residue $y\bmod m$.
+
+Square ${\genfrac{[}{]}{0pt}{}{n}{k}}_{q}$. % keep the style and script
 \end{document}
 """.replace(b"\n", b"\r\n")
     main.write_bytes(source)
@@ -741,9 +743,11 @@ Another residue $y\bmod m$.
     for word in ("x bmod n", "(x+1) bmod (n+1)", "modulo(p)", "pmod(p)", 'op("mod")'):
         assert word in yu, (word, yu)
     change(draft, "x bmod n", "x bmod q")
+    change(draft, "brack(n,k)_(q)", "brack(n,j)_(q)")
     change(main, r"y\bmod m", r"z\bmod m")
     request(root, "applied", DRAFT, "sync")
     expected = source.replace(br"x\bmod n", br"x\bmod q").replace(br"y\bmod m", br"z\bmod m")
+    expected = expected.replace(br"{}{n}{k}", br"{}{n}{j}")
     assert main.read_bytes() == expected, main.read_bytes()
     assert "z bmod m" in draft.read_text(encoding="utf8")
     request(root, "clean", DRAFT, "sync")

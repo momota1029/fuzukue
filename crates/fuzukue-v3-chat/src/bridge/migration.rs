@@ -2326,6 +2326,35 @@ Reduce $x\bmod n$ and $(x+1)\bmod(n+1)$.
     }
 
     #[test]
+    fn reimport_square_genfrac_as_a_binomial_with_the_same_script_scope() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+Let $ {\genfrac{[}{]}{0pt}{}{n}{k}}_{q} $ be given.
+\[
+  \frac{{\genfrac{[}{]}{0pt}{}{n}{k}}_{q}}{\genfrac{[}{]}{0pt}{}{n}{r}} = A.
+\]
+The styles are $\genfrac{[}{]}{0pt}{0}{m+1}{i}$,
+$\genfrac{[}{]}{0pt}{1}{m}{i+1}$ and $\genfrac{[}{]}{0pt}{}{a,b}{c}$.
+Compare $a\genfrac{[}{]}{0pt}{0}{x}{y}b$ with
+$x_{\genfrac{[}{]}{0pt}{2}{m}{l}}+y_{\genfrac{[}{]}{0pt}{3}{m}{l}}$.
+Keep the group ${1+\genfrac{[}{]}{0pt}{}{n}{k}}_{q}$.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "brack(n,k)_(q)",
+                "frac(brack(n,k)_(q),brack(n,r))",
+                "display(brack(m+1,i))",
+                "inline(brack(m,i+1))",
+                "brack(a comma b,c)",
+                "a display(brack(x,y))b",
+                "x_(script(brack(m,l)))+y_(scriptscript(brack(m,l)))",
+                "lr(1+brack(n,k))_(q)",
+            ],
+        )
+    }
+
+    #[test]
     fn japanese_ams_keeps_the_engine_without_switching_document_classes() -> Result<()> {
         let input = r"\documentclass[uplatex,dvipdfmx,11pt]{amsart}
 \title{和文のテスト}

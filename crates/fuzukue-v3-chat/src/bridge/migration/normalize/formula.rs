@@ -1142,6 +1142,24 @@ impl Document {
                     continue;
                 }
             }
+            if let Some(([num, den], style, rest)) = ams::square_binomial(s) {
+                // Use the same native brack atom as {n\brack k}. Preserve
+                // math commas in either argument and group the whole atom
+                // before any following subscript or superscript.
+                if let Some(open) = style {
+                    self.atom(&format!(" {open}"));
+                }
+                self.text.push('{');
+                self.formula_body(num, depth + 1, MathContext::Argument)?;
+                self.text.push_str(r"\brack ");
+                self.formula_body(den, depth + 1, MathContext::Argument)?;
+                self.text.push('}');
+                if style.is_some() {
+                    self.atom(")");
+                }
+                s = rest;
+                continue;
+            }
             if s.starts_with('{') {
                 braces += 1;
             }

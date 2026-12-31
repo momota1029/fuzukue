@@ -92,13 +92,67 @@ pub(super) fn side_arguments(s: &str) -> Option<([&str; 3], &str)> {
     Some(([l, r, &start[..start.len() - rest.len()]], rest))
 }
 
+fn zero_rule(rule: &str) -> bool {
+    matches!(rule.trim(), "0pt" | "0" | "0.0pt" | "0em")
+}
+
+/// The TeX writer groups a square binomial before attaching a script.
+/// Accept that exact group as well as the bare command. Leave nonzero
+/// rules, other fences and larger groups to the general fraction path.
+pub(super) fn square_binomial(s: &str) -> Option<([&str; 2], Option<&'static str>, &str)> {
+    let inner = s.strip_prefix('{').map(str::trim_start);
+    let args = inner.unwrap_or(s).strip_prefix(r"\genfrac")?;
+    let (["[", "]", rule, style, num, den], tail) = groups(args)? else {
+        return None;
+    };
+    if !zero_rule(rule) || num.trim().is_empty() || den.trim().is_empty() {
+        return None;
+    }
+    let style = match style.trim() {
+        "" => None,
+        "0" => Some("display("),
+        "1" => Some("inline("),
+        "2" => Some("script("),
+        "3" => Some("scriptscript("),
+        _ => return None,
+    };
+    let rest = if inner.is_some() {
+        // An explicit style adds a wrapper around the two arguments.
+        // Keep the outer TeX group when it scopes a script or accent.
+        if style.is_some() {
+            return None;
+        }
+        tail.trim_start().strip_prefix('}')?
+    } else {
+        tail
+    };
+    Some(([num, den], style, rest))
+}
+
+#[test]
+fn square_binomial_only_takes_unruled_square_pairs() {
+    assert_eq!(
+        square_binomial(r"{\genfrac{[}{]}{0pt}{}{n}{k}}_{q}"),
+        Some((["n", "k"], None, "_{q}"))
+    );
+    for other in [
+        r"\genfrac{(}{)}{0pt}{}{n}{k}",
+        r"\genfrac{[}{]}{1pt}{}{n}{k}",
+        r"\genfrac{[}{]}{}{}{n}{k}",
+        r"\genfrac{[}{]}{0pt}{\mystyle}{n}{k}",
+        r"{\genfrac{[}{]}{0pt}{}{n}{k}+1}_q",
+    ] {
+        assert_eq!(square_binomial(other), None, "{other}");
+    }
+}
+
 impl Document {
     pub(super) fn fraction(
         &mut self,
         [l, r, rule, style, num, den]: [&str; 6],
         depth: usize,
     ) -> Result<()> {
-        let stack = matches!(rule.trim(), "0pt" | "0" | "0.0pt" | "0em");
+        let stack = zero_rule(rule);
         if !style.is_empty() || !rule.is_empty() && !stack {
             self.notes
                 .insert("genfrac の罫線の太さと数式サイズを確認".into());
