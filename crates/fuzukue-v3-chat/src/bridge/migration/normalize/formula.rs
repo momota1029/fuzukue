@@ -2376,7 +2376,7 @@ impl Document {
                     s = tail;
                 }
                 "stackrel" => self.text.push_str(r"\overset"),
-                "dots" | "dotsc" | "dotso" => self.text.push_str(r"\ldots "),
+                "dotsc" | "dotso" => self.text.push_str(r"\ldots "),
                 "dotsb" | "dotsi" | "dotsm" => self.text.push_str(r"\cdots "),
                 "varsubsetneq" => self.text.push_str(r"\subsetneq "),
                 "varsupsetneq" => self.text.push_str(r"\supsetneq "),

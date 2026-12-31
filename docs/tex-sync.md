@@ -403,11 +403,17 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `P\iff Q` | `$ P iff Q $` |
 | `P\implies Q`、`P\impliedby Q` | `$ P implies Q $`、`$ P impliedby Q $` |
 | `\textstyle a,b` | `$ inline(a comma b) $` |
+| `\#T` | `$ hash T $` |
+| `1,2,\dots`、`a+\dots+b` | `$ 1,2,dots $`、`$ a+dots+b $` |
+| `\ldots`、`\cdots` | `$ dots.h $`、`$ dots.h.c $` |
 
 `iff`、`implies`、`impliedby` では、長い二重矢印の両側に 5mu ずつ空きを加えます。
 `\Longleftrightarrow` などの矢印には従来の `arrow.l.r.double.long` などを使います。
 `inline` の引数の中では、数式のコンマを `comma` と書くと、TeX に `,` で戻ります。
 通常の `$ a,b $`、本文書体の `$ a "," b $` もそのまま使えます。
+`hash` は定理の中でも立体の数式書体を使い、`"#"` は本文の書体を使います。
+`dots` は次の記号に応じて点の高さと空きを選びます。TeX に戻してから加算記号をコンマに直しても、`\dots` のままなので点の高さが変わります。
+以前の変換で `dots.h` や `"#"` になった箇所は、原本から再変換するか、対応する数式を編集してください。
 
 以前の変換では `:` と `\colon` が同じ `:` になることがありました。既存原稿で
 写像の空きを保ちたい場合は、元の TeX の `\colon` に対応する箇所だけを `colon` に変更します。
