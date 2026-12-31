@@ -29,6 +29,27 @@ fn line_gap(s: &str, em: f64) -> Option<f64> {
     (-8.0..=8.0).contains(&gap).then_some(gap)
 }
 
+// A single centered line exported inside a left-aligned frame ends
+// with an explicit alignment reset. Never consume the following block.
+pub(super) fn centered_line(tail: &str) -> Option<(&str, &str)> {
+    let tail = tail.trim_start();
+    let end = tail[..tail.floor_char_boundary(8192)].find(r"\par")?;
+    let line = &tail[..end];
+    let rest = &tail[end + r"\par".len()..];
+    let ("raggedright", after) = super::command(rest.trim_start())? else {
+        return None;
+    };
+    let line = line.trim();
+    if line.is_empty()
+        || line.contains("\n\n")
+        || line.contains(r"\begin{")
+        || line.contains(r"\end{")
+    {
+        return None;
+    }
+    Some((line, after))
+}
+
 impl Document {
     pub(super) fn stock_deck(&self) -> bool {
         self.slides && self.layout.screen.classic && self.layout.theme.is_none()

@@ -460,6 +460,22 @@ fn highlightable(mut body: &str) -> bool {
 // Only emit fixed grammar and a validated operator name. Simple unstarred
 // declarations stay with the converter, which preserves macro use sites.
 pub(super) fn operator(name: &str, limits: bool) -> Option<String> {
+    // The TeX exporter encloses punctuation and digits in a single
+    // \text group. Plain alphabetic operators and words separated by
+    // thin math spaces already have their own representations.
+    if let Some((label, "")) = name.strip_prefix(r"\text").and_then(group) {
+        if !label
+            .bytes()
+            .any(|b| b.is_ascii_digit() || matches!(b, b',' | b'-'))
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b',' | b'-'))
+        {
+            return None;
+        }
+        let op = if limits { "limits" } else { "op" };
+        return Some(format!(" {op}(\"{label}\") "));
+    }
     if let Some((base, sub)) = name.split_once('_') {
         let sub = sub
             .strip_prefix('{')
@@ -488,6 +504,23 @@ pub(super) fn operator(name: &str, limits: bool) -> Option<String> {
     }
     let op = if limits { "limits" } else { "op" };
     Some(format!(" {op}(\"{label}\") "))
+}
+
+#[test]
+fn exported_operator_labels_keep_commas_and_limit_placement() {
+    assert_eq!(operator(r"\text{conc,G}", false), operator("conc,G", false));
+    assert_eq!(
+        operator(r"\text{case 1}", true).as_deref(),
+        Some(" limits(\"case 1\") ")
+    );
+    for name in [
+        r"\text{plain}",
+        r"\text{arg min}",
+        r"\text{A,B}x",
+        r"\text{a,\foo}",
+    ] {
+        assert_eq!(operator(name, false), None);
+    }
 }
 
 // A TeX alignment may omit trailing cells. The drawing engine requires

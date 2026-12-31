@@ -366,17 +366,20 @@ impl Document {
         let Some((note, suffix)) = group(note) else {
             return Ok(false);
         };
-        let suffix = suffix.trim();
-        if !matches!(suffix, "" | "." | "," | "。" | "、" | "．" | "，") {
-            return Ok(false);
-        }
         let Some(("cite", args)) = command(note.trim()) else {
             return Ok(false);
         };
         let Some((keys, rest)) = group(skip_option(args)) else {
             return Ok(false);
         };
-        if !rest.trim().is_empty()
+        // Yuami exports the punctuation inside \text along with the cite.
+        // Keep the citation live on reimport regardless of which side of
+        // the closing brace holds the single punctuation mark.
+        let suffix = match (rest.trim(), suffix.trim()) {
+            ("", end) | (end, "") => end,
+            _ => return Ok(false),
+        };
+        if !matches!(suffix, "" | "." | "," | "。" | "、" | "．" | "，")
             || !keys
                 .split(',')
                 .all(|s| self.manual.0.contains_key(s.trim()))

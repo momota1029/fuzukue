@@ -2,6 +2,19 @@
 //! boxes and links. Keep formula-bearing labels in the editable legend.
 use super::*;
 use std::fmt::Write;
+mod exported;
+mod label;
+pub(super) use exported::panel;
+
+pub(super) fn before_panel(s: &str) -> bool {
+    let mut rest = s.trim_start();
+    if let Some((name, tail)) = command(rest) {
+        if slide_spacing::SIZE_NAMES.contains(&name) {
+            rest = tail.trim_start();
+        }
+    }
+    rest.starts_with(r"\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}")
+}
 
 struct Node<'a> {
     name: &'a str,

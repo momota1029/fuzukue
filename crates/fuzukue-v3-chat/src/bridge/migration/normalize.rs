@@ -479,6 +479,88 @@ fn accent<'s>(cmd: &str, s: &'s str) -> Option<(char, &'s str)> {
     Some((unicode_normalization::char::compose(base, combining)?, tail))
 }
 
+// Invert the single text symbols emitted by Yuami's LaTeX text encoder.
+// Never flatten a composite argument or a symbol inside a real formula.
+fn ensured_text_symbol(body: &str) -> Option<char> {
+    Some(match body.trim() {
+        r"\square" => '□',
+        r"\blacksquare" => '■',
+        r"\blacktriangleright" => '▶',
+        r"\triangleright" => '▷',
+        r"\bigcirc" => '○',
+        r"\triangle" => '△',
+        "-" => '−',
+        r"^\circ" => '°',
+        r"\times" => '×',
+        r"\alpha" => 'α',
+        r"\beta" => 'β',
+        r"\gamma" => 'γ',
+        r"\delta" => 'δ',
+        r"\varepsilon" => 'ε',
+        r"\zeta" => 'ζ',
+        r"\eta" => 'η',
+        r"\theta" => 'θ',
+        r"\iota" => 'ι',
+        r"\kappa" => 'κ',
+        r"\lambda" => 'λ',
+        r"\mu" => 'μ',
+        r"\nu" => 'ν',
+        r"\xi" => 'ξ',
+        r"\pi" => 'π',
+        r"\rho" => 'ρ',
+        r"\sigma" => 'σ',
+        r"\tau" => 'τ',
+        r"\upsilon" => 'υ',
+        r"\varphi" => 'φ',
+        r"\chi" => 'χ',
+        r"\psi" => 'ψ',
+        r"\omega" => 'ω',
+        r"\Gamma" => 'Γ',
+        r"\Delta" => 'Δ',
+        r"\Theta" => 'Θ',
+        r"\Lambda" => 'Λ',
+        r"\Xi" => 'Ξ',
+        r"\Pi" => 'Π',
+        r"\Sigma" => 'Σ',
+        r"\Upsilon" => 'Υ',
+        r"\Phi" => 'Φ',
+        r"\Psi" => 'Ψ',
+        r"\Omega" => 'Ω',
+        r"\epsilon" => 'ϵ',
+        r"\vartheta" => 'ϑ',
+        r"\phi" => 'ϕ',
+        r"\varpi" => 'ϖ',
+        r"\varrho" => 'ϱ',
+        r"\varsigma" => 'ς',
+        r"\to" => '→',
+        r"\surd" => '√',
+        r"\in" => '∈',
+        r"\infty" => '∞',
+        r"\leq" => '≤',
+        _ => return None,
+    })
+}
+
+#[test]
+fn exported_text_symbols_keep_their_order_and_leave_math_alone() -> Result<()> {
+    let mut doc = Document::default();
+    doc.render(
+        r"記号\ensuremath{\bigcirc}\ensuremath{\bigcirc}\ensuremath{ \times }後",
+        0,
+    )?;
+    assert_eq!(doc.text, "記号○○×後");
+    for value in [r"\times x", r"\bigcircle", r"\square\triangle", r"\unknown"] {
+        assert_eq!(ensured_text_symbol(value), None);
+    }
+    let mut doc = Document::default();
+    doc.render(r"$a\times b$", 0)?;
+    assert!(doc.text.contains(r"\times"));
+    doc.render(r"\ensuremath{x\times y}", 0)?;
+    assert!(doc.text.contains(r"\ensuremath{x\times y}"));
+    assert!(!doc.text.contains('×'));
+    Ok(())
+}
+
 fn latin(cmd: &str) -> Option<char> {
     Some(match cmd {
         "ss" => 'ß',
@@ -2126,6 +2208,17 @@ impl Document {
                     continue;
                 }
             }
+            // A bracketed author is a single byline. Keeping the brackets
+            // as text would turn the inner reference into a full citation.
+            if let Some((key, rest)) = s.strip_prefix(r"[\citeauthor").and_then(group) {
+                if let Some(after) = rest.strip_prefix(']') {
+                    if !self.macros.contains_key("citeauthor") && self.manual_author("byline", key)
+                    {
+                        s = after;
+                        continue;
+                    }
+                }
+            }
             if let Some(t) = opaque(s) {
                 if s.starts_with('%') {
                     let end = self.text.trim_end_matches([' ', '\t']);
@@ -2239,12 +2332,16 @@ impl Document {
                 {
                     self.formula(l, inner, r)?;
                 }
+                // A blank after equation* survives even when the next
+                // slide block is a named skip. It ends display mode's
+                // resumed paragraph before the skip is inserted.
+                let before_slide_skip = self.slides
+                    && command(t.trim_start())
+                        .is_some_and(|(s, _)| matches!(s, "smallskip" | "medskip" | "bigskip"));
                 if (track_paragraph
                     || (self.layout.ams.is_some() && !matches!(l, "$" | r"\(" | r"\begin{math}")))
                     && jsclasses::new_paragraph(t)
-                    && !(self.slides
-                        && command(t.trim_start())
-                            .is_some_and(|(s, _)| matches!(s, "smallskip" | "medskip" | "bigskip")))
+                    && (!before_slide_skip || self.stock_deck() && l == r"\begin{equation*}")
                 {
                     self.display_paragraph();
                 }
@@ -2672,7 +2769,22 @@ impl Document {
                     // current font. Give it to the ordinary scanner so
                     // a control word can still consume its delimiter.
                     let spaced;
-                    let inline = if !self.slides
+                    // The Beamer writer can split one colored phrase at
+                    // an inline formula. Both spaces around it belong to
+                    // the text runs, after the RGB argument has closed.
+                    let colored_run = inside
+                        .strip_prefix(r"\color[RGB]")
+                        .and_then(group)
+                        .map(|(_, text)| text)
+                        .filter(|text| {
+                            self.stock_deck()
+                                && accent.is_some()
+                                && !text.contains(['\n', '\r'])
+                                && text.trim() == content
+                        });
+                    let inline = if let Some(run) = colored_run {
+                        run
+                    } else if !self.slides
                         && !end_paragraph
                         && (inline_size.is_some() || decorated || accent.is_some())
                         && inside.ends_with([' ', '\t', '\n', '\r'])
@@ -3025,13 +3137,36 @@ impl Document {
             // Even when the box contains an unsupported table, consume
             // the size arguments and keep the complete body together.
             if cmd == "resizebox" {
+                if self.slides {
+                    if let Some((drawing, size, after)) = diagram::panel(t) {
+                        self.paragraph();
+                        self.emit(format!("\\fit({size}){{"));
+                        self.paragraph();
+                        self.emit(drawing);
+                        self.paragraph();
+                        self.emit("}");
+                        self.paragraph();
+                        s = after;
+                        continue;
+                    }
+                }
                 if let Some((content, after)) = group(t.strip_prefix('*').unwrap_or(t))
                     .and_then(|(_, s)| group(s))
                     .and_then(|(_, s)| group(s))
                 {
                     self.notes
                         .insert("拡大縮小枠の幅は組版に合わせて再計算".into());
+                    // A trailing TeX comment belongs inside the picture
+                    // wrapper. Do not let it join an unresolved block to
+                    // the next vertical skip in the outer frame.
+                    let panel = self.slides && content.contains(r"\begin{tikzpicture}");
+                    if panel {
+                        self.paragraph();
+                    }
                     self.render(content, depth + 1)?;
+                    if panel {
+                        self.paragraph();
+                    }
                     s = after;
                     continue;
                 }
@@ -3186,6 +3321,35 @@ impl Document {
                         self.text.push_str(r"\end{frame}");
                         self.paragraph();
                     }
+                    s = rest;
+                    continue;
+                }
+            }
+            // The section owns the heading. The exported frame only
+            // selects the size and inserts the current section's text.
+            if self.stock_deck()
+                && cmd == "centering"
+                && self.layout.frame_sections.contains_key(&self.frame_number)
+            {
+                if let Some(rest) = t
+                    .trim_start()
+                    .strip_prefix(r"\Large\insertsectionhead")
+                    .filter(|r| r.trim_start().starts_with(r"\end{frame}"))
+                {
+                    self.paragraph();
+                    self.emit(r"\sectionpage()");
+                    self.paragraph();
+                    s = rest;
+                    continue;
+                }
+            }
+            // The editable bibliography already outputs the text-label
+            // template. Consume it only next to the matching list.
+            if self.stock_deck() && cmd == "setbeamertemplate" && self.manual.active() {
+                if let Some(rest) = t
+                    .strip_prefix("{bibliography item}[text]")
+                    .filter(|r| r.trim_start().starts_with(r"\begin{thebibliography}"))
+                {
                     s = rest;
                     continue;
                 }
@@ -4986,6 +5150,15 @@ impl Document {
                     self.reserve_lines(cmd, t.starts_with('*'), size);
                 }
                 "samepage" | "leavevmode" | "ignorespaces" | "unskip" if !self.slides => {}
+                "ensuremath"
+                    if !self.macros.contains_key(cmd)
+                        && !self.aliases.contains_key(cmd)
+                        && let Some((body, tail)) = group(t)
+                        && let Some(symbol) = ensured_text_symbol(body) =>
+                {
+                    self.text.push(symbol);
+                    next = tail;
+                }
                 "checkmark" if !self.macros.contains_key(cmd) => {
                     self.text.push_str(r"$\checkmark$");
                     next = jsclasses::after_control_word(t);
@@ -5543,6 +5716,17 @@ impl Document {
                     self.emit("]");
                     next = tail;
                 }
+                "centering"
+                    if self.stock_deck()
+                        && let Some((body, tail)) = cover::centered_line(t) =>
+                {
+                    self.paragraph();
+                    self.emit(r"\centerline[");
+                    self.render(body, depth + 1)?;
+                    self.emit("]");
+                    self.paragraph();
+                    next = tail;
+                }
                 "centerline"
                     if self.slides
                         && (self.layout.screen.classic || self.layout.flowing)
@@ -5879,6 +6063,7 @@ impl Document {
                     let prior = before.trim_end().trim_end_matches('}').trim_end();
                     if !prior.is_empty()
                         && !prior.ends_with(r"\par")
+                        && !before.trim_end().ends_with(r"\end{equation*}")
                         && !after_paragraph(before)
                         && !self.text.trim_end().is_empty()
                         && !after_paragraph(&self.text)
@@ -6034,7 +6219,8 @@ impl Document {
                             && self.layout.measured_frame()
                             && (t.trim_start().starts_with(r"\includegraphics")
                                 || self.layout.screen.classic
-                                    && t.trim_start().starts_with(r"\begin{tikzpicture}"))) =>
+                                    && (t.trim_start().starts_with(r"\begin{tikzpicture}")
+                                        || diagram::before_panel(t)))) =>
                 {
                     self.table.centered = cmd == "centering";
                     self.paragraph();

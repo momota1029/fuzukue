@@ -3551,6 +3551,93 @@ See \ref{two} on \pageref{two}.
     }
 
     #[test]
+    fn exported_beamer_spans_keep_spaces_and_the_end_of_display_paragraphs() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[dvipdfmx,aspectratio=169,11pt,t]{beamer}
+\usetheme{Boadilla}
+\setbeamertemplate{footline}[frame number]
+\usepackage{pxjahyper}
+\begin{document}
+\begin{frame}[c]{Test}
+\centering
+\textbf{Heading}
+\par
+\raggedright
+{\color[RGB]{255,0,0}距離 }{\color[RGB]{255,0,0}$ d $}{\color[RGB]{255,0,0} を測る}
+\begin{equation*}
+  d = 1
+\end{equation*}
+
+\smallskip
+Next
+\end{frame}
+\end{document}",
+            &[
+                r"\centerline[",
+                "距離 ",
+                " を測る",
+                r"\new_par()",
+                r"\smallskip()",
+            ],
+        )
+    }
+
+    #[test]
+    fn exported_beamer_sections_paths_and_bibliography_stay_editable() -> Result<()> {
+        verify_layout_pages(
+            r"\documentclass[dvipdfmx,aspectratio=169,11pt,t]{beamer}
+\usetheme{Boadilla}
+\usecolortheme{seagull}
+\setbeamertemplate{footline}[frame number]
+\usepackage{pxjahyper}
+\usepackage{tikz}
+\begin{document}
+\section{準備}
+\begin{frame}[c]
+  \centering\Large\insertsectionhead
+\end{frame}
+\begin{frame}[c]{Shape}
+\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{%
+  \fontsize{9.96264bp}{11.95517bp}\selectfont
+  \begin{tikzpicture}[x=9.9626401bp,y=-9.9626401bp,line join=round]
+    \path (0,0) rectangle (8,3);
+    \path[draw={rgb,255:red,2;green,10;blue,110},line width=0.3985056bp]
+      (1,2) -- (3,1) .. controls (3,2) and (4,2) .. (5,1) -- cycle;
+    \node[anchor=west,inner sep=0pt,outer sep=0pt,scale=1,text={rgb,255:red,0;green,0;blue,0}] at (6,1) {A\ensuremath{\mu}};
+  \end{tikzpicture}%
+}
+\bigskip
+Caption \ensuremath{\bigcirc}\ensuremath{\times}
+\begin{equation*}
+  x=1\qquad \text{\cite[§6.1]{a}.}
+\end{equation*}
+\end{frame}
+\begin{frame}[allowframebreaks,c]{References}
+\begingroup
+\setbeamertemplate{bibliography item}[text]
+\begin{thebibliography}{A}
+\bibitem[A]{a} Title
+\end{thebibliography}
+\endgroup
+\end{frame}
+\end{document}",
+            &[
+                r"\sectionpage()",
+                r"\drawing(8000,3000,",
+                "pen(width=40,ink(2,10,110))",
+                "curve_to(pt(3000,2000),pt(4000,2000),pt(5000,1000))",
+                "close_path",
+                "Aμ",
+                "○×",
+                r"\displayline[",
+                r#"\bibref("a"), §6.1].]"#,
+                r"\thebibliography(",
+            ],
+            3,
+        )
+    }
+
+    #[test]
     fn beamer_title_rule_and_section_bar_use_the_template() -> Result<()> {
         let input = r"\documentclass[aspectratio=169]{beamer}
 \definecolor{track}{HTML}{D6DEE5}
