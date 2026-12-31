@@ -406,6 +406,9 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `\#T` | `$ hash T $` |
 | `1,2,\dots`、`a+\dots+b` | `$ 1,2,dots $`、`$ a+dots+b $` |
 | `\ldots`、`\cdots` | `$ dots.h $`、`$ dots.h.c $` |
+| `x\bmod n` | `$ x bmod n $` |
+| `b\mod{n}`、`b\pmod{n}` | `$ b modulo(n) $`、`$ b pmod(n) $` |
+| `\operatorname{mod}` | `$ op("mod") $` |
 
 `iff`、`implies`、`impliedby` では、長い二重矢印の両側に 5mu ずつ空きを加えます。
 `\Longleftrightarrow` などの矢印には従来の `arrow.l.r.double.long` などを使います。
@@ -414,6 +417,8 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 `hash` は定理の中でも立体の数式書体を使い、`"#"` は本文の書体を使います。
 `dots` は次の記号に応じて点の高さと空きを選びます。TeX に戻してから加算記号をコンマに直しても、`\dots` のままなので点の高さが変わります。
 以前の変換で `dots.h` や `"#"` になった箇所は、原本から再変換するか、対応する数式を編集してください。
+`bmod` は二項演算子です。添字の中でも左右に 5mu ずつ空きます。
+以前 `\bmod` を変換して `quad upright(mod)quad` などになった場合は、原本を確認して該当箇所を `bmod` に直すか再変換してください。
 
 以前の変換では `:` と `\colon` が同じ `:` になることがありました。既存原稿で
 写像の空きを保ちたい場合は、元の TeX の `\colon` に対応する箇所だけを `colon` に変更します。

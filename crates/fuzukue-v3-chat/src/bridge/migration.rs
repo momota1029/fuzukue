@@ -2277,6 +2277,7 @@ Write $A_{1:k}$ or $B_{a\colon b}$.
         let input = r"\documentclass{amsart}
 \begin{document}
 If $a\equiv b\pmod{p^2}$, use $c\equiv d\pod m$ or $e\equiv f\mod n$.
+Reduce $x\bmod n$ and $(x+1)\bmod(n+1)$.
 \[
   {n\brack k}_q+{n\choose k}
 \]
@@ -2287,6 +2288,8 @@ If $a\equiv b\pmod{p^2}$, use $c\equiv d\pod m$ or $e\equiv f\mod n$.
                 "pmod(p^2)",
                 "pod(m)",
                 "modulo(n)",
+                "x bmod n",
+                "(x+1) bmod (n+1)",
                 "brack(n,k)_q",
                 "binom(n,k)",
             ],

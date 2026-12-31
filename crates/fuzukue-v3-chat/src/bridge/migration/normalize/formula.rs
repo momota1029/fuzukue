@@ -1947,7 +1947,6 @@ impl Document {
                     });
                     s = &t[1..];
                 }
-                "bmod" => self.text.push_str(r"\quad\mathrm{mod}\quad "),
                 "qedhere" => self.text.push_str(r"\square "),
                 "cfrac" => {
                     self.text.push_str(r"\dfrac");

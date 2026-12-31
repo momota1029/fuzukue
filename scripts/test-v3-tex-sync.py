@@ -723,6 +723,32 @@ Another count $\#U$.
     request(root, "clean", DRAFT, "sync")
 
 
+def binary_modulus(root):
+    fixture(root)
+    main, draft = root / ENTRY, root / DRAFT
+    source = br"""\documentclass{amsart}
+\begin{document}
+Reduce $x\bmod n$ and $(x+1)\bmod(n+1)$. % author
+
+Compare $a\equiv b\mod{p}$ with $c\equiv d\pmod{p}$ or $a\operatorname{mod} n$.
+
+Another residue $y\bmod m$.
+\end{document}
+""".replace(b"\n", b"\r\n")
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    yu = draft.read_text(encoding="utf8")
+    for word in ("x bmod n", "(x+1) bmod (n+1)", "modulo(p)", "pmod(p)", 'op("mod")'):
+        assert word in yu, (word, yu)
+    change(draft, "x bmod n", "x bmod q")
+    change(main, r"y\bmod m", r"z\bmod m")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(br"x\bmod n", br"x\bmod q").replace(br"y\bmod m", br"z\bmod m")
+    assert main.read_bytes() == expected, main.read_bytes()
+    assert "z bmod m" in draft.read_text(encoding="utf8")
+    request(root, "clean", DRAFT, "sync")
+
+
 def perpendicular_symbols(root):
     fixture(root)
     main, draft = (root / p for p in (ENTRY, DRAFT))
@@ -4864,6 +4890,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, japanese_dashes, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, proof_titles, implication_arrows, ellipses_and_counts, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, japanese_dashes, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, proof_titles, implication_arrows, ellipses_and_counts, binary_modulus, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
