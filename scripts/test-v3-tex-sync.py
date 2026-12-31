@@ -2948,6 +2948,19 @@ def stock_slide_math(root):
     assert tex.read_bytes() == listed
     request(numbered, "clean", tex.name)
 
+    # A missing token at a soft endline must not consume the line break
+    # in the source when a coauthor edits the word that follows it.
+    joined = listed.replace(br"\item Next", "\\item 比較で\r\n      normalized count".encode())
+    tex.write_bytes(joined)
+    request(numbered, "applied", tex.name, "sync")
+    assert "比較でnormalized count" in yu.read_text(encoding="utf-8")
+    change(yu, "normalized count", "weighted count")
+    tex.write_bytes(joined.replace(br"\item First", br"\item Start"))
+    request(numbered, "applied", yu.name, "sync")
+    assert tex.read_bytes() == joined.replace(br"\item First", br"\item Start").replace(
+        b"normalized count", b"weighted count")
+    request(numbered, "clean", tex.name)
+
 
 def switched_slides(root):
     root.mkdir()
