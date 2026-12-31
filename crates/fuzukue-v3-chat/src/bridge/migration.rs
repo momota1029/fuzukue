@@ -2188,6 +2188,7 @@ in both versions.
 \begin{document}
 写像 $f:X\to Y$ と $g\colon X\to Y$ と添字 $A_{1:k}$。
 演算子 $\operatorname*{ess\,sup}_m U$ と $\operatorname{arg\,min}(x)$。
+立体 $t\mathrm{Sep}(x)$ と文章 $\text{Sep}$ と演算子 $\operatorname{Sep}(x)$。
 \[
 \Bigl\{x\Bigm| x\in X\Bigr\}
 =\Bigl\{x\mathrel{\Big|} x\in X\Bigr\}\ne\varnothing
@@ -2202,6 +2203,9 @@ in both versions.
                 "1:k",
                 r#"limits("ess sup")_m"#,
                 r#"op("arg min")"#,
+                "upright(Sep)",
+                r#""Sep""#,
+                r#"op("Sep")"#,
                 "Big(mid)",
                 "emptyset.alt",
             ],

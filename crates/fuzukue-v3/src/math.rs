@@ -432,6 +432,7 @@ fn alphabet_body<'a>(name: &str, rest: &'a str) -> Option<&'a str> {
             | "frak"
             | "scr"
             | "normal"
+            | "upright"
             | "italic"
             | "bold"
             | "mathcal"
@@ -781,6 +782,14 @@ mod tests {
         assert!(lower(source)
             .text
             .contains("sans(Cov) sans(SU) bb( SU ) frak(Cov)"));
+    }
+
+    #[test]
+    fn upright_word_is_literal_even_when_an_alias_shares_its_name() {
+        let source = "my Sep = '$op(\"Sep\")$\n...\n$ upright(Sep) Sep $";
+        let expected = source.replace(" Sep $", r" \Sep; $");
+        assert_eq!(for_composer(source).text, expected);
+        assert!(lower(source).text.contains("upright(Sep)"));
     }
 
     #[test]

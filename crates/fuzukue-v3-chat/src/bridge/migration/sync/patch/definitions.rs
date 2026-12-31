@@ -85,6 +85,7 @@ fn alphabet(name: &str) -> Option<&'static str> {
         "bold" => r"\mathbf",
         "mono" => r"\mathtt",
         "sans" => r"\mathsf",
+        "upright" => r"\mathrm",
         _ => return None,
     })
 }
@@ -391,6 +392,17 @@ mod tests {
             }]
         );
 
+        let roman = before.replace("cal(M)", "upright(M)");
+        let edits = transfer(&before, &roman, &files, &leaves, false, &map)?;
+        assert_eq!(
+            edits,
+            [Patch {
+                path: path.into(),
+                start,
+                end: start + r"\mathcal".len(),
+                text: r"\mathrm".into()
+            }]
+        );
         let other = BTreeMap::from([(path.into(), body.repeat(2))]);
         let repeated = [Leaf {
             path: path.into(),

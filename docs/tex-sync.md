@@ -384,6 +384,8 @@ amsart(equations="section", tags="right", manuscript::get())
 `\mathsf{x_i+y+\mathcal{P}}` は `$ sans(x_i+y+cal(P)) $` と書けます。
 添字の `i` もサンセリフ体で、`P` は内側で指定した花文字のままです。
 `sans(Cov)` は従来どおり3文字の名前をまとめて扱います。
+`\mathrm{Sep}` は `upright(Sep)` に移り、数式の立体を保ちます。
+文章の `"Sep"`、演算子の `op("Sep")` と区別して TeX に戻せます。
 共著者が `\newcommand{\Kw}[1]{\mathsf{#1}}` を使っている原稿では、たとえば
 `Kw(z_k+bb(R))` の添字だけを変えて同期すると、元の `\Kw` を残して引数を更新します。
 
@@ -1118,6 +1120,7 @@ AMS の TeX を書き出すときは、数式の前後が一続きの段落な�
 |---|---|---|
 | `\mathcal{DM}` | `cal(DM)` | `\mathcal{DM}` |
 | `\mathsf{Cov}` | `sans(Cov)` | `\mathsf{Cov}` |
+| `\mathrm{Sep}` | `upright(Sep)` | `\mathrm{Sep}` |
 | `\mathfrak{su}` | `frak(su)` | `\mathfrak{su}` |
 
 別々の変数を並べる場合は `cal(D) cal(M)` と書きます。書き出すと `\mathcal{D} \mathcal{M}` になります。
