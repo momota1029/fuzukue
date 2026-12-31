@@ -2182,6 +2182,33 @@ in both versions.
     }
 
     #[test]
+    fn js_maps_and_fixed_mid_preserve_their_math_classes() -> Result<()> {
+        let input = r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,amssymb}
+\begin{document}
+写像 $f:X\to Y$ と $g\colon X\to Y$ と添字 $A_{1:k}$。
+演算子 $\operatorname*{ess\,sup}_m U$ と $\operatorname{arg\,min}(x)$。
+\[
+\Bigl\{x\Bigm| x\in X\Bigr\}
+=\Bigl\{x\mathrel{\Big|} x\in X\Bigr\}\ne\varnothing
+\]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "jsarticle(",
+                "f:X",
+                "g colon X",
+                "1:k",
+                r#"limits("ess sup")_m"#,
+                r#"op("arg min")"#,
+                "Big(mid)",
+                "emptyset.alt",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_maps_keep_literal_relations_and_explicit_colons_distinct() -> Result<()> {
         let input = r"\documentclass{amsart}
 \usepackage{mathtools}

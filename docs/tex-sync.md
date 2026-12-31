@@ -387,7 +387,7 @@ amsart(equations="section", tags="right", manuscript::get())
 共著者が `\newcommand{\Kw}[1]{\mathsf{#1}}` を使っている原稿では、たとえば
 `Kw(z_k+bb(R))` の添字だけを変えて同期すると、元の `\Kw` を残して引数を更新します。
 
-数式の `:` は AMS では TeX の関係記号に合わせます。写像の `\colon` は `colon` と書き分けます。
+AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は TeX の関係記号に合わせます。写像の `\colon` は `colon` と書き分けます。
 
 | 元の数式 | 編集する Yumark |
 |---|---|
@@ -395,6 +395,9 @@ amsart(equations="section", tags="right", manuscript::get())
 | `g\colon X\to Y` | `$ g colon X -> Y $` |
 | `U_{1:k}` | `$ U_(1:k) $` |
 | `A\coloneqq X` | `$ A:=X $` |
+| `x\Bigm\vert y` または `x\mathrel{\Big\vert}y` | `$ x Big(mid) y $` |
+| `x\Big\vert y` | `$ x Big(bar) y $` |
+| `\operatorname*{ess\,sup}_m` | `$ limits("ess sup")_m $` |
 
 以前の変換では `:` と `\colon` が同じ `:` になることがありました。既存原稿で
 写像の空きを保ちたい場合は、元の TeX の `\colon` に対応する箇所だけを `colon` に変更します。

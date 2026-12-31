@@ -367,6 +367,15 @@ fn evaluation(input: &str) -> Option<(&str, &str)> {
 /// TeX's explicitly sized delimiters are independent atoms. In particular,
 /// an aligned equation may put the two sides in different rows or cells.
 fn fixed_fence<'a>(cmd: &str, input: &'a str) -> Option<(String, &'a str)> {
+    // \mathrel may enclose an arbitrary formula. Consume the wrapper
+    // only when its entire argument is a single sized vertical bar.
+    let (cmd, input, wrapper) = if cmd == "mathrel" {
+        let (body, after) = group(input.trim_start())?;
+        let (size, mark) = command(body.trim())?;
+        (size, mark, Some(after))
+    } else {
+        (cmd, input, None)
+    };
     let size = cmd.strip_suffix(['l', 'r', 'm']).unwrap_or(cmd);
     if !matches!(size, "big" | "Big" | "bigg" | "Bigg") {
         return None;
@@ -399,7 +408,32 @@ fn fixed_fence<'a>(cmd: &str, input: &'a str) -> Option<(String, &'a str)> {
         };
         (symbol, &input[1..])
     };
+    let (mark, tail) = match wrapper {
+        Some(after) if mark == "bar" && tail.is_empty() => ("mid", after),
+        Some(_) => return None,
+        None if mark == "bar" && cmd.ends_with('m') => ("mid", tail),
+        None => (mark, tail),
+    };
     Some((format!(" {size}({mark}) "), tail))
+}
+
+#[test]
+fn fixed_mid_keeps_the_relation_class_and_the_rest_of_the_formula() {
+    for size in ["big", "Big", "bigg", "Bigg"] {
+        for mark in ["|", r"\vert"] {
+            let suffix = format!("{mark} x");
+            let wrapped = format!(r"{{ \{size}{mark} }} x");
+            let expected = Some((format!(" {size}(mid) "), " x"));
+            assert_eq!(fixed_fence(&format!("{size}m"), &suffix), expected);
+            assert_eq!(fixed_fence("mathrel", &wrapped), expected);
+            assert_eq!(
+                fixed_fence(size, &suffix),
+                Some((format!(" {size}(bar) "), " x"))
+            );
+        }
+    }
+    assert_eq!(fixed_fence("mathrel", r"{\Big|x}"), None);
+    assert_eq!(fixed_fence("mathrel", r"{\Big(}"), None);
 }
 
 // The rows of a substack remain inside one mathematical atom. A line
