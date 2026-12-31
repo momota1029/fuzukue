@@ -663,6 +663,35 @@ Another paragraph.
     request(root, "clean", DRAFT, "sync")
 
 
+def implication_arrows(root):
+    fixture(root)
+    main, draft = root / ENTRY, root / DRAFT
+    source = br"""\documentclass{amsart}
+\begin{document}
+First $P\iff Q$, then $A\implies B$ and $C\impliedby D$. % author
+
+Compare $P\Longleftrightarrow Q$ and $A\Longrightarrow B$.
+
+Finally $\frac{x,y}{z}$ and $\textstyle a,b$.
+\end{document}
+""".replace(b"\n", b"\r\n")
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    yu = draft.read_text(encoding="utf8")
+    for word in ("P iff Q", "A implies B", "C impliedby D", "arrow.l.r.double.long",
+                 "arrow.r.double.long", "frac(x comma y,z)", "inline(a comma b)"):
+        assert word in yu, (word, yu)
+    change(draft, "P iff Q", "P implies Q")
+    change(draft, "x comma y", "x comma t")
+    change(main, r"C\impliedby D", r"C\iff D")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(br"P\iff Q", br"P\implies Q").replace(b"x,y", b"x,t")
+    expected = expected.replace(br"C\impliedby D", br"C\iff D")
+    assert main.read_bytes() == expected, main.read_bytes()
+    assert "C iff D" in draft.read_text(encoding="utf8")
+    request(root, "clean", DRAFT, "sync")
+
+
 def perpendicular_symbols(root):
     fixture(root)
     main, draft = (root / p for p in (ENTRY, DRAFT))
@@ -977,7 +1006,7 @@ See \eqref{eq:pair}.
     request(root, "applied", action="sync")
     yu = draft.read_text(encoding="utf-8")
     assert r"""        h(x)= cases(
-            frac(1,2) & x<0 "," ,
+            frac(1,2) & x<0 comma ,
             x+y & x in bb(R).
         )""" in yu
     assert """        A= mat(
@@ -4774,6 +4803,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, proof_titles, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, proof_titles, implication_arrows, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

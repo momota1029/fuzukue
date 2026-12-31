@@ -400,6 +400,14 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `x\Bigm\vert y` または `x\mathrel{\Big\vert}y` | `$ x Big(mid) y $` |
 | `x\Big\vert y` | `$ x Big(bar) y $` |
 | `\operatorname*{ess\,sup}_m` | `$ limits("ess sup")_m $` |
+| `P\iff Q` | `$ P iff Q $` |
+| `P\implies Q`、`P\impliedby Q` | `$ P implies Q $`、`$ P impliedby Q $` |
+| `\textstyle a,b` | `$ inline(a comma b) $` |
+
+`iff`、`implies`、`impliedby` では、長い二重矢印の両側に 5mu ずつ空きを加えます。
+`\Longleftrightarrow` などの矢印には従来の `arrow.l.r.double.long` などを使います。
+`inline` の引数の中では、数式のコンマを `comma` と書くと、TeX に `,` で戻ります。
+通常の `$ a,b $`、本文書体の `$ a "," b $` もそのまま使えます。
 
 以前の変換では `:` と `\colon` が同じ `:` になることがありました。既存原稿で
 写像の空きを保ちたい場合は、元の TeX の `\colon` に対応する箇所だけを `colon` に変更します。

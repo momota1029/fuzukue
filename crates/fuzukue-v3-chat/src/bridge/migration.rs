@@ -695,7 +695,7 @@ A & B & C \\\hline
 \ifextra $a \iff b$\ifmore hidden\else visible\fi\else wrong\fi",
             false,
         )?;
-        assert!(doc.text.contains(r"\Longleftrightarrow") && doc.text.contains("visible"));
+        assert!(doc.text.contains(r"\iff") && doc.text.contains("visible"));
         assert!(!doc.text.contains("wrong") && !doc.text.contains("hidden"));
         assert_eq!(
             syntax::table_rows(r"a&{\shortstack{b\\c}}\\[1ex]d&$x$"),
@@ -5780,7 +5780,7 @@ See \eqref{eq:one}.
             &[
                 "$$:\n    multline(",
                 "$$:eq_one\n    multline(",
-                "$$\n    gather(x \",\" y in X,\n      y=x)\n$$",
+                "$$\n    gather(x comma y in X,\n      y=x)\n$$",
                 "multline(Delta (x,y) Big(bar),\n      x-y,\n      Big(bar) +z)",
                 "multline(x,\n      matrix(\n          a, b;\n          c, d\n      ))",
                 "gathered(\n        x,y;\n        y,z\n    )",

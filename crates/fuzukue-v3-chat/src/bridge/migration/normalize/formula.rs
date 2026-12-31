@@ -1087,7 +1087,9 @@ impl Document {
                     continue;
                 }
             } else if (!grid.is_empty() || argument && !nested) && s.starts_with(',') {
-                self.atom(r#" "," "#);
+                // This comma belongs to the formula, not to the argument
+                // list. A text comma would also lose TeX's punctuation glue.
+                self.atom(" comma ");
                 s = &s[1..];
                 continue;
             }
@@ -2196,7 +2198,7 @@ impl Document {
                                         if j > 0 {
                                             self.atom(" quad ");
                                         }
-                                        self.math_text(&cell.replace(',', r"\text{,}"), depth + 1)?;
+                                        self.formula_body(cell, depth + 1, MathContext::Argument)?;
                                     }
                                 } else {
                                     self.math_text(ams::after_break(row), depth + 1)?;
@@ -2357,7 +2359,6 @@ impl Document {
                         }
                     }
                 }
-                "iff" => self.text.push_str(r"\Longleftrightarrow "),
                 "overstack" | "overset" | "underset" | "stackrel"
                     if group(t).and_then(|a| group(a.1)).is_some() =>
                 {
@@ -2368,17 +2369,15 @@ impl Document {
                     } else {
                         r"\overset{"
                     });
-                    self.math_text(&label.replace(',', r"\text{,}"), depth + 1)?;
+                    self.formula_body(label, depth + 1, MathContext::Argument)?;
                     self.text.push_str("}{");
-                    self.math_text(&v.replace(',', r"\text{,}"), depth + 1)?;
+                    self.formula_body(v, depth + 1, MathContext::Argument)?;
                     self.text.push('}');
                     s = tail;
                 }
                 "stackrel" => self.text.push_str(r"\overset"),
                 "dots" | "dotsc" | "dotso" => self.text.push_str(r"\ldots "),
                 "dotsb" | "dotsi" | "dotsm" => self.text.push_str(r"\cdots "),
-                "implies" => self.text.push_str(r"\Longrightarrow "),
-                "impliedby" => self.text.push_str(r"\Longleftarrow "),
                 "varsubsetneq" => self.text.push_str(r"\subsetneq "),
                 "varsupsetneq" => self.text.push_str(r"\supsetneq "),
                 "Pr" | "deg" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
