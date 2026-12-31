@@ -3028,6 +3028,70 @@ next word.
     }
 
     #[test]
+    fn counted_paragraph_keeps_its_counter_and_smallskip_without_a_theorem() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\newcounter{card}[section]
+\newenvironment{card}[1]{\par\medskip\noindent\hrule\medskip
+\refstepcounter{card}\small\noindent\textbf{カード\thecard：#1}\par\nobreak\smallskip}
+{\par\medskip\noindent\hrule\medskip}
+\begin{document}
+\section{例}
+\begin{card}{一つ目}\label{card:one}
+\noindent 最初の条件。
+\end{card}
+\begin{card}{二つ目}\label{card:two}
+\noindent カード\ref{card:one}に戻る。
+\end{card}
+段落の字下げを戻す。
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert_eq!(
+            doc.markers
+                .iter()
+                .filter(|s| s.contains(r"\noindent()"))
+                .count(),
+            2
+        );
+        verify_layout_fixture(
+            input,
+            &[
+                r#"step_heading(within="section", gap=false, "カード", "card")"#,
+                "[：一つ目]",
+                r"\smallskip()",
+                "[：二つ目]",
+                r"\number_ref:",
+            ],
+        )
+    }
+
+    #[test]
+    fn centered_minipage_keeps_its_measure_frame_and_paragraphs() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\begin{document}
+前の段落。
+\begin{center}
+\fbox{\begin{minipage}{0.91\textwidth}
+\textbf{主張。}式 $x+y$ を含む。
+
+次の行。
+\end{minipage}}
+\end{center}
+\begin{center}\begin{minipage}[t]{.8\linewidth}枠なし。\end{minipage}\end{center}
+後の段落。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\minipage(width=0.91, frame=true):",
+                r"\strong[主張。]",
+                "次の行。",
+                r#"\minipage(width=0.8, align="top"):"#,
+                "後の段落。",
+            ],
+        )
+    }
+
+    #[test]
     fn minipages_keep_independent_lines_and_inline_annotations() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{stackengine,ulem,xcolor}

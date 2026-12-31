@@ -5822,12 +5822,16 @@ impl Document {
                     next = jsclasses::after_control_word(tail);
                 }
                 "noindent" if self.layout.js.is_some() || self.layout.ams.is_some() => {
-                    if self.before_text() {
+                    next = jsclasses::after_control_word(t);
+                    // The rule consumes this \noindent. Carrying it to
+                    // the next text paragraph changes its measure.
+                    let rule =
+                        self.layout.js.is_some() && matches!(command(next), Some(("hrule", _)));
+                    if !rule && self.before_text() {
                         self.paragraph();
                         self.emit(r"\noindent()");
                         self.paragraph();
                     }
-                    next = jsclasses::after_control_word(t);
                 }
                 "appendix" if self.slides => {
                     self.layout.screen.appendix.get_or_insert(self.frame_number);

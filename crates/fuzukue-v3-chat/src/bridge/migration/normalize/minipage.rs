@@ -1,4 +1,4 @@
-//! Recognize full-width boxes, adjacent minipages and equal-column environments, including
+//! Recognize full-width and centered boxes, adjacent minipages and equal-column environments, including
 //! literal shorthand around their widths. Retain the two bodies as paragraphs.
 use super::*;
 
@@ -70,6 +70,30 @@ fn next_token(mut t: &str) -> &str {
     }
 }
 
+// Only consume the center when the box fills the entire environment.
+// Adjacent panes, captions and inline \fbox material have other handlers.
+fn centered_pane<'s>(doc: &Document, tail: &'s str) -> Option<(Pane<'s>, bool, &'s str)> {
+    let (body, after) = environments::parts(tail, "center")?;
+    let body = next_token(body);
+    let (inner, frame) = if let Some(("fbox", t)) = command(body) {
+        let (boxed, rest) = group(t)?;
+        if !next_token(rest).is_empty() {
+            return None;
+        }
+        (next_token(boxed), true)
+    } else {
+        (body, false)
+    };
+    let ("begin", t) = command(inner)? else {
+        return None;
+    };
+    let ("minipage", t) = group(t)? else {
+        return None;
+    };
+    let (p, rest) = pane(doc, "minipage", t)?;
+    (!p.fixed && next_token(rest).is_empty()).then_some((p, frame, after))
+}
+
 impl Document {
     fn pane_body(&mut self, body: &str, depth: usize) -> Result<()> {
         let body = next_token(body);
@@ -95,23 +119,51 @@ impl Document {
         tail: &'a str,
         depth: usize,
     ) -> Result<Option<&'a str>> {
-        if name != "minipage" && self.extensions.minipage(name).is_none() {
-            return Ok(None);
-        }
-        let Some((left, t)) = pane(self, name, tail) else {
-            return Ok(None);
+        let centered = name == "center";
+        let (left, frame, t) = if centered {
+            let Some(found) = centered_pane(self, tail) else {
+                return Ok(None);
+            };
+            found
+        } else {
+            if name != "minipage" && self.extensions.minipage(name).is_none() {
+                return Ok(None);
+            }
+            let Some((p, rest)) = pane(self, name, tail) else {
+                return Ok(None);
+            };
+            (p, false, rest)
         };
-        if left.width == 10_000 && !left.fixed && name == "minipage" {
+        if centered || left.width == 10_000 && !left.fixed && name == "minipage" {
             let style = self.body_face;
-            let align = match left.align {
-                't' => r#"(align="top")"#,
-                'b' => r#"(align="bottom")"#,
-                _ => "",
+            let saved = self.pane;
+            let mut options = Vec::new();
+            if centered {
+                let Some(js) = self.layout.js.as_ref() else {
+                    return Ok(None);
+                };
+                let scale = f64::from(left.width) / 10_000.;
+                self.pane = Some(saved.unwrap_or(js.measure) * scale);
+                options.push(format!("width={}", jsclasses::decimal(scale)));
+                if frame {
+                    options.push("frame=true".into());
+                }
+            }
+            match left.align {
+                't' => options.push(r#"align="top""#.into()),
+                'b' => options.push(r#"align="bottom""#.into()),
+                _ => {}
+            }
+            let suffix = if options.is_empty() {
+                String::new()
+            } else {
+                format!("({})", options.join(", "))
             };
             self.paragraph();
-            self.emit(format!("\\minipage{align}{{"));
+            self.emit(format!("\\minipage{suffix}{{"));
             self.paragraph();
             self.pane_body(left.body, depth)?;
+            self.pane = saved;
             self.emit("}");
             self.paragraph();
             if style != self.body_face {

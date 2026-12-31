@@ -1687,6 +1687,14 @@ preview.26 では、集合の中に下限や上限がある場合も、
 Yumark の組版でも和文中の英単語の折り返しにこの値を使います。自動分綴のハイフンは
 PDF 上に描画し、コピーする単語の綴りには含めません。段落見出しの直後にある中央揃えの表は、再出力した TeX でも次の行から始まります。
 
+和文の `center` の中に `\fbox{\begin{minipage}{0.91\textwidth} … \end{minipage}}`
+が単独であるときは `\minipage(width=0.91, frame=true):` に移ります。
+幅は枠の内側の本文幅を表します。枠のない中央揃えの `minipage` では `frame` を省きます。
+
+独自環境で `\refstepcounter` と `\textbf` を使った番号付き見出しが
+`\par` で終わるときは、`step_heading` を使って本文と区別します。
+見出し直後の `\smallskip` と前後の罫線も残ります。カードを追加すると同じ系列の番号と参照が更新されます。
+
 AMS の `quote` と `quotation` は段落を含む引用のまま編集できます。
 引用の先頭の `\small` は `\quote(size="small"):` に、`\ttfamily` だけで書いた
 ファイル名などは `\code("file_name.tex")` に移ります。

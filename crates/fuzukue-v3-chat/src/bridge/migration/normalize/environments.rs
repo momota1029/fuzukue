@@ -394,7 +394,17 @@ impl Document {
             return Ok(None);
         };
         let prior = self.body_face;
-        if let Some((counter, title, suffix, pre, post, key, content)) = counted_head(&open, body) {
+        if let Some(CountedHead {
+            counter,
+            title,
+            suffix,
+            pre,
+            post,
+            after,
+            key,
+            content,
+        }) = counted_head(&open, body)
+        {
             let within = self
                 .extensions
                 .counters
@@ -411,12 +421,33 @@ impl Document {
                 if post.trim_start().starts_with(r"\small") {
                     self.set_body_face((9, prior.1));
                 }
-                self.numbered_head("assertion", &title, &format!("{family}-{counter}"), key);
-                self.emit(r"\strong[");
-                self.render(suffix, depth + 1)?;
-                self.emit("]");
+                // A bold, numbered paragraph has no theorem punctuation
+                // or surrounding list glue. Keep the counter live while
+                // using the author's own leading and trailing skips.
+                if self.layout.js.is_some() && after.contains(r"\par") && !suffix.trim().is_empty()
+                {
+                    self.step_head(
+                        counter,
+                        &title,
+                        family,
+                        key,
+                        statements::StepHeading {
+                            command: name.to_owned(),
+                            ink: None,
+                            gap: false,
+                            run_in: false,
+                        },
+                    );
+                    self.render(suffix, depth + 1)?;
+                } else {
+                    self.numbered_head("assertion", &title, &format!("{family}-{counter}"), key);
+                    self.emit(r"\strong[");
+                    self.render(suffix, depth + 1)?;
+                    self.emit("]");
+                }
                 self.text.push_str(r"\end{theorem}");
                 self.paragraph();
+                self.render(after, depth + 1)?;
                 self.render(content, depth + 1)?;
                 self.render(&def.close, depth + 1)?;
                 if prior != self.body_face {
@@ -589,8 +620,18 @@ impl Document {
     }
 }
 
-type Head<'a> = (&'a str, String, &'a str, &'a str, &'a str, &'a str, &'a str);
-fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<Head<'a>> {
+struct CountedHead<'a> {
+    counter: &'a str,
+    title: String,
+    suffix: &'a str,
+    pre: &'a str,
+    post: &'a str,
+    after: &'a str,
+    key: &'a str,
+    content: &'a str,
+}
+
+fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<CountedHead<'a>> {
     let (pre, t) = open.split_once(r"\refstepcounter")?;
     let (name, t) = group(t)?;
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -610,15 +651,16 @@ fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<Head<'a>> {
     }
     let (title, suffix) = text.split_once(&format!("\\the{name}"))?;
     let (key, body) = group(body.trim_start().strip_prefix(r"\label")?)?;
-    Some((
-        name,
-        jsclasses::heading(title)?,
+    Some(CountedHead {
+        counter: name,
+        title: jsclasses::heading(title)?,
         suffix,
         pre,
         post,
+        after,
         key,
-        body,
-    ))
+        content: body,
+    })
 }
 
 // A printed step uses its own counter. The visible prefix belongs to
