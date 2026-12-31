@@ -811,6 +811,12 @@ fn text_edits(
         Vec::with_capacity(changes.len())
     };
     for op in changes {
+        if tex {
+            if let Some(patch) = formula::operand_gap(&old, &reverse, op) {
+                patches.push(patch);
+                continue;
+            }
+        }
         let at = op.old_range().start;
         let gap = separator(
             before,
@@ -1161,6 +1167,30 @@ fn switching_control_words_and_symbols_respects_the_requested_separator() -> Res
     let fixed = r"$\lVert A\rVert_p$";
     let scaled = r"$\left\|A\right\|_p$";
     for (from, to, original, expected) in [
+        (
+            r"$\min_{i} \, \bigl\{ A \bigr\}$",
+            r"$\min_{i} \bigl\{ A \bigr\}$",
+            r"$\min_i\big \{ A \big\}$",
+            r"$\min_i\bigl \{ A \big\}$",
+        ),
+        (
+            r"$\sum_{i}^{n} \Biggl( x \Biggr)$",
+            r"$\sum_{i}^{n} \, \Biggl( x \Biggr)$",
+            r"$\sum_i^n\Biggl(x\Biggr)$",
+            r"$\sum_i^n\Bigg(x\Biggr)$",
+        ),
+        (
+            r"$\min_{i} \, \bigl( x \bigr)$",
+            r"$\min_{i} \bigl( x \bigr)$",
+            r"$\min_i\,\bigl(x\bigr)$",
+            r"$\min_i\bigl(x\bigr)$",
+        ),
+        (
+            r"$\max_{k} x \bigl( y \bigr)$",
+            r"$\max_{k} x \, \bigl( y \bigr)$",
+            r"$\max_k x\bigl(y\bigr)$",
+            r"$\max_k x\, \bigl(y\bigr)$",
+        ),
         (fixed, scaled, fixed, scaled),
         (scaled, fixed, scaled, fixed),
         (

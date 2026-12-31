@@ -1,11 +1,72 @@
 //! A flattened table may have few matches with its TeX source. Use the
 //! fresh importer's formula spans for literal variable edits. The
 //! projected change must still pass the full re-import in project.rs.
+use super::super::super::syntax::sized_operand;
 use super::{tokens, BTreeMap, Correspondence, DiffOp, Leaf, Patch, Token};
 use serde_json::Value;
 
 fn number(value: &Value) -> Option<usize> {
     value.as_u64()?.try_into().ok()
+}
+
+// The independent printer writes the implicit space of \min_i\big(
+// as \min_{i}\,\bigl(. A change to that single space belongs to the
+// size command in the source. Require the same literal opening mark on
+// all three sides and an adjacent operator in the same original file.
+pub(super) fn operand_gap(
+    old: &[Token<'_>],
+    reverse: &Correspondence<'_>,
+    change: DiffOp,
+) -> Option<Patch> {
+    let before = change.old_range();
+    let after = change.new_range();
+    let add = match (&old[before.clone()], &reverse.new[after.clone()]) {
+        ([], [t]) if t.value == r"\," => true,
+        ([t], []) if t.value == r"\," && reverse.hits[before.start].is_none() => false,
+        _ => return None,
+    };
+    let [size, mark, ..] = old.get(before.end..)? else {
+        return None;
+    };
+    let [next, opening, ..] = reverse.new.get(after.end..)? else {
+        return None;
+    };
+    if size.value != next.value
+        || mark.value != opening.value
+        || !matches!(
+            mark.value,
+            "(" | "[" | r"\{" | r"\langle" | r"\lfloor" | r"\lceil"
+        )
+    {
+        return None;
+    }
+    let plain = size.value.strip_suffix('l')?;
+    let index = reverse.hits[before.end + 1]?.checked_sub(1)?;
+    let original = reverse.raw[index];
+    let delimiter = reverse.raw[index + 1];
+    if delimiter.leaf != original.leaf
+        || delimiter.value != mark.value
+        || original.value != if add { size.value } else { plain }
+    {
+        return None;
+    }
+    let path = &reverse.leaves[original.leaf].path;
+    let source = reverse.files.get(path)?;
+    let adjacent = reverse.raw[..index]
+        .iter()
+        .rev()
+        .take_while(|t| t.leaf == original.leaf && !matches!(t.value, "$" | "$$" | "&" | r"\\"))
+        .any(|t| {
+            t.value.strip_prefix('\\').is_some_and(|cmd| {
+                sized_operand(cmd, &source[t.end()..original.end()], None) == Some(0)
+            })
+        });
+    adjacent.then(|| Patch {
+        path: path.clone(),
+        start: original.offset,
+        end: original.end(),
+        text: if add { plain } else { size.value }.to_owned(),
+    })
 }
 
 // A save can strip trailing spaces, replace CRLF or remove a final
