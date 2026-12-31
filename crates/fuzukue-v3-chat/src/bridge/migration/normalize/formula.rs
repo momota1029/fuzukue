@@ -1662,12 +1662,25 @@ impl Document {
                     s = after;
                 }
                 "coloneq" => self.text.push_str(r"\coloneqq "),
-                "middle"
-                    if command(t.trim_start())
-                        .is_some_and(|(k, _)| matches!(k, "vert" | "mid")) =>
-                {
-                    self.text.push_str(r"\mid ");
-                    s = command(t.trim_start()).unwrap().1;
+                // Let the formula reader see the enclosing left/right
+                // pair. An ordinary mid would add two relation spaces.
+                "middle" => {
+                    let mark = t.trim_start();
+                    if let Some(tail) = mark.strip_prefix('|') {
+                        self.text.push_str(r"\middle| ");
+                        s = tail;
+                    } else if let Some((name @ ("vert" | "mid"), tail)) = command(mark) {
+                        // Keep the previous recovery for \middle\mid,
+                        // where the second command is not a delimiter.
+                        self.text.push_str(if name == "vert" {
+                            r"\middle| "
+                        } else {
+                            r"\mid "
+                        });
+                        s = tail;
+                    } else {
+                        self.text.push_str(raw);
+                    }
                 }
                 "vert" => self.atom(r#" "|" "#),
                 "lbrace" | "rbrace" => self.atom(if cmd == "lbrace" {
@@ -2343,10 +2356,6 @@ impl Document {
                 "big" | "Big" | "bigg" | "Bigg" | "bigm" | "Bigm" | "biggm" | "Biggm"
                 | "limits" | "nolimits" | "notag" | "nonumber" => {
                     self.text.push(' ');
-                }
-                "middle" if t.starts_with('|') => {
-                    self.text.push_str(r"\mid ");
-                    s = &t[1..];
                 }
                 "rm" if t
                     .trim_start()

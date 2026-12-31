@@ -399,6 +399,7 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `A\coloneqq X` | `$ A:=X $` |
 | `x\Bigm\vert y` または `x\mathrel{\Big\vert}y` | `$ x Big(mid) y $` |
 | `x\Big\vert y` | `$ x Big(bar) y $` |
+| `\left\{x\middle|P(x)\right\}` | `$ lr(brace.l x middle(bar) P(x) brace.r) $` |
 | `\min_l\big\{x\big\}` | `$ limits("min")_l thin big(brace.l) x big(brace.r) $` |
 | `\min_l\bigl\{x\bigr\}` | `$ limits("min")_l big(brace.l) x big(brace.r) $` |
 | `\operatorname*{ess\,sup}_m` | `$ limits("ess sup")_m $` |
@@ -422,6 +423,10 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 `\min_l\big\{` で演算子と括弧の間に入る 3mu の空きを `thin` で表します。
 独立した TeX を書き出すと `\min_{l} \, \bigl\{` になります。
 `\bigl` を指定した箇所や、既に `\,` を入れた箇所には空きを追加しません。
+
+`middle(bar)` は `lr` の両端と同じ基準で伸縮します。`\middle\vert` も同じ書き方に変換します。
+以前の移行で `mid` になった箇所は原本の `\middle` を確認して置き換えます。
+`\mid` から移した関係記号は `mid` のままです。
 
 `bmod` は二項演算子です。添字の中でも左右に 5mu ずつ空きます。
 以前 `\bmod` を変換して `quad upright(mod)quad` などになった場合は、原本を確認して該当箇所を `bmod` に直すか再変換してください。

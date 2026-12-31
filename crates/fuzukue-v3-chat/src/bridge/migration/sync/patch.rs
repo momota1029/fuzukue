@@ -407,13 +407,19 @@ impl<'a> Correspondence<'a> {
                 && !after.is_empty()
                 && old_next.zip(next(after.end)).is_some_and(|(old, new)| {
                     let last = self.new[after.end - 1];
+                    // For compact x\mid P, the space serves only to
+                    // terminate \mid. In x \mid P keep both gaps.
+                    let compact_middle = b.value == r"\mid"
+                        && input == r"\middle|"
+                        && !file[..b.offset].ends_with(char::is_whitespace);
                     old.leaf == b.leaf
                         && old.value == new.value
                         && file.get(b.end()..old.offset) == Some(" ")
                         && joins_control_word(b.value, old.value)
-                        && last.end() == new.offset
-                        && last.value.starts_with('\\')
-                        && !joins_control_word(last.value, new.value)
+                        && (compact_middle
+                            || last.end() == new.offset
+                                && last.value.starts_with('\\')
+                                && !joins_control_word(last.value, new.value))
                 });
             (a.leaf, a.offset, b.end() + usize::from(remove_separator))
         } else {
@@ -443,6 +449,19 @@ impl<'a> Correspondence<'a> {
                         .filter(|s| s.trim().is_empty());
                     let neighbours = gap.is_some();
                     if self.tex
+                        && neighbours
+                        && input == r"\right"
+                        && right.is_empty()
+                        && matches!(
+                            b.value,
+                            r"\}" | ")" | "]" | "|" | r"\|" | r"\rangle" | r"\rfloor" | r"\rceil"
+                        )
+                    {
+                        // Prefix the original closing delimiter directly.
+                        // Preserve the author's gap before it, even at a
+                        // line break or when there was no gap at all.
+                        true
+                    } else if self.tex
                         && b.value == r"\maketitle"
                         && input.starts_with(r"\begin{abstract}")
                     {
@@ -1166,7 +1185,33 @@ fn math_edits_keep_control_words_and_outside_prose_separate() -> Result<()> {
 fn switching_control_words_and_symbols_respects_the_requested_separator() -> Result<()> {
     let fixed = r"$\lVert A\rVert_p$";
     let scaled = r"$\left\|A\right\|_p$";
+    let relation = r"$\{x \mid Q(x)\}$";
+    let divided = r"$\left\{ x \middle| Q(x) \right\}$";
     for (from, to, original, expected) in [
+        (
+            relation,
+            divided,
+            r"$\{x\mid Q(x)\}$",
+            r"$\left\{x\middle|Q(x)\right\}$",
+        ),
+        (
+            relation,
+            divided,
+            r"$\{x \mid Q(x) \}$",
+            r"$\left\{x \middle| Q(x) \right\}$",
+        ),
+        (
+            relation,
+            divided,
+            r"$\{x\mid  Q(x)\}$",
+            r"$\left\{x\middle|  Q(x)\right\}$",
+        ),
+        (
+            relation,
+            divided,
+            "$\\{x\\mid % keep\r\n Q(x)\r\n  \\}$",
+            "$\\left\\{x\\middle| % keep\r\n Q(x)\r\n  \\right\\}$",
+        ),
         (
             r"$\min_{i} \, \bigl\{ A \bigr\}$",
             r"$\min_{i} \bigl\{ A \bigr\}$",
