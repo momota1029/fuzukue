@@ -714,7 +714,17 @@ fn prepare(source: &str, expand_symbols: bool) -> Notation {
         } else if c.is_ascii_alphabetic() {
             let n = s.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
             i += n;
-            let mut name = &s[..n];
+            // Resolve a dotted symbol as a whole. Some native variants
+            // (emptyset.alt) have no distinct Unicode scalar. Lowering just
+            // the prefix would leave the parser with a stray ".alt".
+            if s[n..].starts_with('.') {
+                let end = s
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphabetic() || *b == b'.')
+                    .count();
+                i = start + s[..end].trim_end_matches('.').len();
+            }
+            let name = &source[start..i];
             if let Some(sep) = (name == "root" && !bindings.contains(name))
                 .then(|| root_separator(&s[n..]))
                 .flatten()
@@ -733,17 +743,6 @@ fn prepare(source: &str, expand_symbols: bool) -> Notation {
             } else if bindings.contains(name) && !s[n..].starts_with('(') {
                 format!("\\{name};")
             } else {
-                if s[n..].starts_with('.') {
-                    let end = s
-                        .bytes()
-                        .take_while(|b| b.is_ascii_alphabetic() || *b == b'.')
-                        .count();
-                    let full = s[..end].trim_end_matches('.');
-                    if symbol(full).is_some() {
-                        i = start + full.len();
-                        name = full;
-                    }
-                }
                 let Some(value) = symbol(name) else { continue };
                 // Latin Modern Math omits the wide diamond. Measure the
                 // same codepoint as a text atom in the fallback face.
@@ -840,6 +839,19 @@ mod tests {
             assert_eq!(out.original(j), Some(i));
         }
     }
+    #[test]
+    fn dotted_variants_without_a_unicode_scalar_stay_whole() {
+        let source = "my phi = '$phi.alt$\n...\n$ emptyset emptyset.alt phi.alt phi alpha. $";
+        let out = lower(source);
+        assert_eq!(out.text, "my phi = '$ϕ$\n...\n$ ∅ emptyset.alt ϕ \\phi; α. $");
+        let start = source.find("emptyset.alt").unwrap();
+        let lowered = out.text.find("emptyset.alt").unwrap();
+        for offset in 0..="emptyset.alt".len() {
+            assert_eq!(out.lowered(start + offset), Some(lowered + offset));
+            assert_eq!(out.original(lowered + offset), Some(start + offset));
+        }
+    }
+
     #[test]
     fn greek_aliases_only_shadow_their_symbols_after_the_definition() {
         let s = "my epsilon = '$epsilon$\nmy phi = '$phi.alt$\nmy radius = '$epsilon/2$\n...\n$epsilon phi radius$";
