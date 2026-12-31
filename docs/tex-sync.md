@@ -399,7 +399,7 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `A\coloneqq X` | `$ A:=X $` |
 | `x\Bigm\vert y` または `x\mathrel{\Big\vert}y` | `$ x Big(mid) y $` |
 | `x\Big\vert y` | `$ x Big(bar) y $` |
-| `\left\{x\middle|P(x)\right\}` | `$ lr(brace.l x middle(bar) P(x) brace.r) $` |
+| `\left\{x\middle\vert P(x)\right\}` | `$ lr(brace.l x middle(bar) P(x) brace.r) $` |
 | `\min_l\big\{x\big\}` | `$ limits("min")_l thin big(brace.l) x big(brace.r) $` |
 | `\min_l\bigl\{x\bigr\}` | `$ limits("min")_l big(brace.l) x big(brace.r) $` |
 | `\operatorname*{ess\,sup}_m` | `$ limits("ess sup")_m $` |
@@ -424,7 +424,8 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 独立した TeX を書き出すと `\min_{l} \, \bigl\{` になります。
 `\bigl` を指定した箇所や、既に `\,` を入れた箇所には空きを追加しません。
 
-`middle(bar)` は `lr` の両端と同じ基準で伸縮します。`\middle\vert` も同じ書き方に変換します。
+`middle(bar)` は `lr` の両端と同じ基準で伸縮します。`\middle|` と `\middle\vert` はどちらもこの書き方に変換します。
+例えば `lr(brace.l x middle(bar) P(x) brace.r)` を TeX に書き出すと `\left\{x\middle|P(x)\right\}` になります。
 以前の移行で `mid` になった箇所は原本の `\middle` を確認して置き換えます。
 `\mid` から移した関係記号は `mid` のままです。
 
@@ -1506,7 +1507,13 @@ preview.28 より後の開発版では、版 28 が欧文 `article` の余白と
 数式のコンマの字間、和文のダッシュの幅を反映します。
 版 31 は `bmod` の前後の空き、累乗や二項係数を囲む括弧の高さ、伸縮する括弧の
 字間、ノルムの添字、`(1-|t-s|)` のように括弧に入れた絶対値の中の空きを反映します。
+長い縦線は高さにかかわらず線幅を保ち、ノルムの二本の線の間隔も保ちます。
 AMS 文書では、冒頭の別行立ての式の上の空きと、改行禁止空白を反映します。
+`align` と `align*` で横に複数の組を並べると、各列の最大幅を測り、残りの幅を両端と組の間に配ります。
+組の間には少なくとも 10 TeX ポイントを取り、式番号に必要な余白を確保します。
+定理の番号の直前では、定理名の最後の字に対するフォントの補正量を使います。
+`amsart` では定理の本文が斜体でも、文献の引用部分は立体に戻ります。
+`microtype` の字幅調整は引用の角括弧や補足にも効きます。文献番号と証明見出しは元の幅を保ちます。
 本文中の `right/left` はスラッシュの直後で改行しません。等幅のパスの改行規則は従来どおりです。
 和文では複数文字の添字、星付きの段落見出しの直後、`nomag*` の複数行の式、
 ページをまたぐ表の後、括弧を付けない式番号の後の位置も見直しています。
