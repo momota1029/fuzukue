@@ -1998,7 +1998,13 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
 
     #[test]
     fn floating_figures_and_tables_keep_placement_and_nested_captions() -> Result<()> {
-        for class in ["amsart", "article", "jsarticle"] {
+        for (class, options) in [
+            ("{amsart}", ""),
+            ("{article}", ""),
+            ("{article}\n\\usepackage{fontspec}", ""),
+            ("{jsarticle}", ""),
+            ("[english]{jsarticle}", ", english=true"),
+        ] {
             let input = r"\documentclass{CLASS}
 \begin{document}
 Before.
@@ -2012,16 +2018,16 @@ A diagram.
 \end{table*}
 See \ref{fig:point} and \ref{tab:data}.
 \end{document}"
-                .replace("CLASS", class);
+                .replace("{CLASS}", class);
             verify_layout_fixture(
                 &input,
                 &[
                     r#"\figure_block(place="!htbp"):"#,
                     "    A diagram.",
-                    "    \\figcaption(",
+                    &format!(r#"    \figcaption(ref="fig_point"{options}):"#),
                     "        Example.",
                     r#"\table_block(place="t", centered=false, wide=true):"#,
-                    "    \\tablecaption(",
+                    &format!(r#"    \tablecaption(ref="tab_data"{options}):"#),
                     "        Data.",
                     "    \\table(",
                     "fig_point",

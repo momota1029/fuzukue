@@ -742,7 +742,13 @@ impl Document {
         depth: usize,
         long: bool,
     ) -> Result<&'a str> {
-        let english = self.layout.js.as_ref().is_some_and(|js| js.english);
+        // article.cls supplies its own labels in both article templates.
+        // The local English override selects the abbreviated jsclasses form.
+        let english = self
+            .layout
+            .js
+            .as_ref()
+            .is_some_and(|js| js.english && !js.xe);
         // A chapter loaded with \input may contain all the floats. Decide
         // here so starred captions, listings and examples in code blocks
         // do not change the document's numbered caption style.
