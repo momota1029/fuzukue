@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/89af90b238209a4110975e5a8e393094cdb0f908) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/d2a04cf93f8ccc45d61134779c62a31670d0b38d) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -96,6 +96,11 @@ pdfLaTeX で `amsart` の固定例を組み、参照 PDF を使わずに移行�
 いずれも許容差は 0.06 PDF ポイント。ページの余白や数式の全字形はこの検査に含めない。
 
 ### Beamer
+
+標準の Beamer で `slide_font(japanese="ptex")` を使った原稿は、既存の `.yu` も含めて
+upLaTeX 用の TeX に書き出す。`pxjahyper` を含む環境で `uplatex main.tex` を実行し、
+参照が確定してから `dvipdfmx main.dvi` で PDF にする。絶対配置の図やほかの書体を使う場合は、
+出力先の TeX の先頭にある `% !TeX program` に従う。Yumark の直接出力には TeX のインストールは不要。
 
 移行後の原稿では `std::mark::beamer::theme` の `beamer` で書式を一度設定し、
 本文には `\frame`、`\itemize`、`\columns`、`\table` などを置く。
