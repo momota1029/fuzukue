@@ -57,8 +57,10 @@ use std::collections::BTreeMap;
 // and accounts for the author strut and the abstract's list spacing.
 // Version 28 measures article columns and class margins in TeX points.
 // Section numbers keep their boxed widths on wrapped and expanded lines.
+// Version 29 accounts for title glue, rule boundaries, centered panes
+// and the distinction between upright math and prose.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 28;
+const LAYOUT_VERSION: u64 = 29;
 
 #[derive(Deserialize)]
 struct Layout {
