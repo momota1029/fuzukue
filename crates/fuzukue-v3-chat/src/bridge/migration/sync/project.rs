@@ -229,6 +229,10 @@ impl Import {
         // text. A structural edit can require the AMS printer for both sides.
         match check(&self.source, target, false) {
             Ok(ok) => Ok(ok),
+            Err(first) if patch::beamer::changed(&self.source, target) => {
+                // Never project a change of the frame printer as body edits.
+                Err(first.context("Beamer の数式書体を元の宣言に対応付けられません。元の TeX のクラスとフォントテーマを確認してください"))
+            }
             Err(first) if patch::definitions::changed(&self.source, target, &self.map) => {
                 Err(first
                     .context("マクロ定義を TeX に書き戻せないため、原本と呼び出しを保持しました"))

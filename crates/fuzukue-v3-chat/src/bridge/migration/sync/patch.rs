@@ -4,6 +4,7 @@
 use super::super::book::Leaf;
 mod align;
 mod ams;
+pub(super) mod beamer;
 pub(super) mod columns;
 mod commands;
 mod credits;
@@ -723,6 +724,12 @@ pub(super) fn transfer(
             }
         }
     } else {
+        if let Some(entry) = map["sync"]["entry"].as_str() {
+            if let Some((text, edits)) = beamer::project(before, &remaining, files, leaves, entry) {
+                remaining = std::borrow::Cow::Owned(text);
+                patches.extend(edits);
+            }
+        }
         if let Some((text, edits)) = math_links::project(before, &remaining, files, leaves, map) {
             remaining = std::borrow::Cow::Owned(text);
             patches.extend(edits);

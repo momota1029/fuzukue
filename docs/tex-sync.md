@@ -2009,6 +2009,13 @@ preview.21 では、Beamer のスライドで行と列の配置を取得でき�
 標準のサンセリフ指定は追加しません。既存の `classic = true` の原稿では、
 `math` を省くと従来どおりセリフの数式になります。
 
+標準のスライドで数式だけをセリフに変えるには、移行した `.yu` の
+`font = slide_font(math = "sansmath"),` の行を削除して同期します。
+和文書体も指定している場合は `, math = "sansmath"` だけを削除します。
+元の TeX の `\begin{document}` の前に `\usefonttheme[onlymath]{serif}` が入ります。
+指定を戻して同期すると、この宣言だけが外れます。本文にも効く `\usefonttheme{serif}` や
+複数のテーマを組み合わせた指定は、元の TeX で編集します。
+
 標準の `sansmath` を使った本文と数式のスライドは、TeX に戻したあとも
 `\begin{frame}{結果}` や `\begin{equation*}` の中で編集できます。
 配置を指定した図やパネルがあるスライドでは座標を保持します。

@@ -2850,11 +2850,50 @@ def stock_slide_math(root):
         br"x \bmod n", br"x \bmod m")
     assert yu.read_bytes() == baseline.replace(b"upright(Q)", b"upright(R)").replace(b"x bmod n", b"x bmod m")
     request(root, "clean", tex.name)
+    # The serif and stock printers can produce different frame structures.
+    # A font change must touch only its preamble declaration and the
+    # separately edited letter, including when the author switches back.
+    switch = b'    font = slide_font(math = "sansmath"),\n'
+    declaration = b"\\usefonttheme[onlymath]{serif}\n"
+    saved = tex.read_bytes()
+    sans = yu.read_bytes()
+    serif = sans.replace(switch, b"").replace(b"upright(R)", b"upright(S)")
+    yu.write_bytes(serif)
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == saved.replace(br"\begin{document}", declaration + br"\begin{document}").replace(
+        br"\mathrm{R}", br"\mathrm{S}")
+    assert yu.read_bytes() == serif
+    request(root, "clean", tex.name)
+    yu.write_bytes(sans)
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == saved and yu.read_bytes() == sans
+    request(root, "clean", tex.name)
     change(tex, r"x \bmod m", r"x \bmod a")
     change(yu, "x bmod m", "x bmod b")
     before = snapshot(root)
     assert request(root, "conflict", tex.name, "sync")["conflicts"]
     assert snapshot(root) == before
+
+    # Keep the Japanese family and a trailing comment, including CRLF.
+    ja = root / "ja"
+    ja.mkdir()
+    tex, yu = ja / "main.tex", ja / "main.yu"
+    commented = original.replace(b"11pt", b"11pt,dvipdfmx").replace(
+        br"\begin{document}", declaration.rstrip() + b" % math only\n" + br"\begin{document}"
+    ).replace(b"\n", b"\r\n")
+    tex.write_bytes(commented)
+    request(ja, "applied", tex.name, "sync")
+    change(yu, 'japanese = "ptex"', 'japanese = "ptex", math = "sansmath"')
+    request(ja, "applied", yu.name, "sync")
+    assert tex.read_bytes() == commented.replace(declaration.rstrip(), b"")
+    request(ja, "clean", tex.name)
+    # The unqualified serif theme also affects text. Never delete it.
+    tex.write_bytes(commented.replace(b"[onlymath]", b""))
+    request(ja, "applied", tex.name, "sync")
+    change(yu, 'japanese = "ptex"', 'japanese = "ptex", math = "sansmath"')
+    before = snapshot(ja)
+    assert "Beamer" in request(ja, "error", yu.name, "sync")["error"]
+    assert snapshot(ja) == before
 
 
 def switched_slides(root):
