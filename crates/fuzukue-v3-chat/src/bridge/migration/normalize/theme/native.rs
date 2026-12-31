@@ -229,6 +229,9 @@ impl Theme {
         let f = self.style.as_ref().map(|s| &s.furniture);
         let legend = self.rules.as_ref().and_then(|r| r.legend.as_ref());
         let prefix = self.footer.as_deref().unwrap_or("");
+        let height = f
+            .and_then(|s| s.foot_height)
+            .filter(|_| self.rules.is_some());
         let (mode, baseline, right, color, title) = match (
             f.and_then(|s| s.foot.as_ref().map(|foot| (s, foot))),
             legend,
@@ -256,6 +259,7 @@ impl Theme {
             (None, None) if self.footer.is_some() => {
                 ("corner", self.screen.height, 0., self.accent, prefix)
             }
+            _ if height.is_some() => ("none", self.screen.height, 0., [82, 101, 116], ""),
             _ => return args,
         };
         args.add("mode", string(mode));
@@ -275,6 +279,8 @@ impl Theme {
             args_line.color("color", line.color, [0; 3]);
             args.diff("height", line.height, 0.);
             args.child("divider", "foot_rule", args_line);
+        } else if let Some(height) = height {
+            args.diff("height", height, 0.);
         }
         args.0.push(string(title));
         args

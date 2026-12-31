@@ -3574,7 +3574,16 @@ One
                 "rule = 0.7",
                 r#"\frame(section = "Intro")[First]"#,
             ],
-        )
+        )?;
+        // With a measured title the lone 2pt progress strip must also
+        // reserve space, even without a section-navigation color box.
+        let measured = input.replace(
+            r"\definecolor{track}",
+            r"\usepackage{xeCJK}
+\setbeamerfont{frametitle}{size=\Large}
+\definecolor{track}",
+        );
+        verify_layout_fixture(&measured, &["space = 1.992528", "progress = 1.993"])
     }
 
     #[test]

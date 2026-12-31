@@ -362,36 +362,6 @@ impl Style {
                     frames: BTreeSet::new(),
                 })
             });
-        let top = if rule {
-            // A horizontal section navigator consists of a filled progress
-            // strip and a head/foot box. ex belongs to the small head font.
-            let head = template(source, "headline").unwrap_or("");
-            let strip = head
-                .split_once(r"(\paperwidth,")
-                .and_then(|p| p.1.split_once(')'))
-                .and_then(|p| points(p.0))
-                .unwrap_or(0.);
-            let ex = if ipa { 0.5127 } else { 0.4444 } * 6. * PT;
-            strip
-                + ["ht=", "dp="]
-                    .iter()
-                    .filter_map(|k| {
-                        head.split_once(k)?
-                            .1
-                            .split([',', ']'])
-                            .next()?
-                            .strip_suffix("ex")?
-                            .parse::<f64>()
-                            .ok()
-                    })
-                    .sum::<f64>()
-                    * ex
-        } else {
-            0.
-        };
-        if !top.is_finite() || !(0.0..60.).contains(&top) {
-            return None;
-        }
         let gap = if section.is_some() { space(last) } else { 0. };
         let liberation = source.contains(r"\setsansfont{Liberation Sans}");
         let heros = source
@@ -400,7 +370,7 @@ impl Style {
             .is_some_and(|(face, _)| {
                 matches!(face.trim(), "TeX Gyre Heros" | "texgyreheros-regular.otf")
             });
-        let furniture = super::furniture::Furniture::read(source, screen, ipa, accent);
+        let furniture = super::furniture::Furniture::read(source, screen, liberation, accent);
         let parskip = super::super::slide_spacing::preamble(source, screen.size);
         let mut style = Self {
             parskip,
@@ -409,7 +379,6 @@ impl Style {
             liberation,
             heros,
             alphabet: alphabet(source),
-            furniture,
             size,
             lead,
             before,
@@ -424,7 +393,8 @@ impl Style {
             subtitle,
             boxed,
             title,
-            top,
+            top: if rule { furniture.head_height } else { 0. },
+            furniture,
             bars: if !rule && boxed {
                 super::bars::Bars::read(source)
             } else {
