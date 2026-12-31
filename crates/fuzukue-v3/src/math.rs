@@ -743,6 +743,10 @@ fn prepare(source: &str, expand_symbols: bool) -> Notation {
                 text
             } else if bindings.contains(name) && !s[n..].starts_with('(') {
                 format!("\\{name};")
+            } else if name == "dot" && s[n..].starts_with('(') {
+                // dot(x) is the accent command. Only a standalone dot
+                // (including "dot (x)") is a multiplication symbol.
+                continue;
             } else {
                 let Some(value) = symbol(name) else { continue };
                 // Latin Modern Math omits the wide diamond. Measure the
@@ -848,6 +852,23 @@ mod tests {
             assert_eq!(out.original(j), Some(i));
         }
     }
+    #[test]
+    fn legacy_notation_keeps_dot_accents_and_lowers_their_arguments() {
+        let source = r#"$ dot(gamma)(t) dot (x+y) + dot(dot(alpha)) + "dot(gamma)" $"#;
+        let out = lower(source);
+        assert_eq!(
+            out.text,
+            r#"$ dot(γ)(t) ⋅ (x+y) + dot(dot(α)) + "dot(gamma)" $"#
+        );
+        for token in ["dot(", "(t)", "(x+y)", "dot(dot(", "\"dot"] {
+            let i = source.find(token).unwrap();
+            let j = out.text.find(token).unwrap();
+            assert_eq!(out.lowered(i), Some(j));
+            assert_eq!(out.original(j), Some(i));
+        }
+        assert_eq!(for_composer(source).text, source);
+    }
+
     #[test]
     fn dotted_variants_without_a_unicode_scalar_stay_whole() {
         let source = "my phi = '$phi.alt$\n...\n$ emptyset emptyset.alt phi.alt phi alpha. $";
