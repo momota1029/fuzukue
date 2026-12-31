@@ -683,6 +683,10 @@ amsart(layout="yumark", line_breaks="tex", widow_penalty=150, manuscript::get())
 行末で語を分割していれば `broken_penalty` も加算します。たとえば 150 と 9850 が
 重なると合計10000で改ページを禁止します。単独で10000を指定した箇所も常に保護されます。
 
+和文 js・ltjs 系の参考文献では、Yumark の直接出力も各項目の先頭と末尾に
+それぞれ最低 4000 を使います。2行の文献を途中で分ける場合は合計 8000 以上になります。
+本文でそれより強い制限を指定した場合は、その値を保ちます。
+
 AMS と和文の同期では、プリアンブルの `\clubpenalty=10000\widowpenalty=10000` のような
 連続した整数指定も認識します。一方だけ変更したときはその数字だけを書き換えます。
 通常の `article` は Yumark の直接指定と LaTeX への書き出しに対応します。
@@ -704,6 +708,11 @@ amsart(hyphen_penalty=10000, emergency_stretch=2, manuscript::get())
 TeX 式の英文では、空白を挟まない `North--South` や `North---South` も
 ダッシュの直後で改行できます。この位置には `explicit_hyphen_penalty` が効きます。
 改行しても行末にはダッシュを一つだけ印刷します。
+
+参考文献のページ範囲 `397--423` も、ダッシュの直後で折り返すと
+`broken_penalty` の対象になります。初期値の `10000` ではその位置で改ページしません。
+元の LaTeX が `\brokenpenalty=100` で、この位置でも改ページを許したい場合は、
+文書に `broken_penalty=100` を指定します。分綴した英単語にも同じ値が効きます。
 
 英語の分綴辞書は［基本］の［英語の分綴辞書］または文書の `hyphen_patterns` で選べます。
 段落の `patterns="auto"` は文書全体の設定を使い、文書全体も自動なら行分割に合わせて選びます。
