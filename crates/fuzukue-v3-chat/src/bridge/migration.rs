@@ -1813,6 +1813,42 @@ Text.
     }
 
     #[test]
+    fn upright_proof_titles_are_local_to_one_heading() -> Result<()> {
+        for class in [
+            r"\documentclass{amsart}",
+            r"\documentclass[uplatex,11pt]{jsarticle}",
+        ] {
+            let tex = format!(
+                r"{class}
+\usepackage{{amsthm}}
+\begin{{document}}
+\begin{{proof}}[\textup{{[Case A]}}]First.\end{{proof}}
+\begin{{proof}}[\textup{{Proof}}]Second.\end{{proof}}
+\begin{{proof}}[\textup{{Finished.}}]Third.\end{{proof}}
+\begin{{proof}}[Another proof]Fourth.\end{{proof}}
+\begin{{proof}}[\textup{{For $x=0$}}]Fifth.\end{{proof}}
+\begin{{proof}}[First \textup{{part}} only]Sixth.\end{{proof}}
+\begin{{proof}}Default.\end{{proof}}
+\end{{document}}"
+            );
+            verify_layout_fixture(
+                &tex,
+                &[
+                    r#"\proof(title="[Case A]", upright=true):"#,
+                    r#"\proof(title="Proof", upright=true):"#,
+                    r#"\proof(title="Finished.", upright=true):"#,
+                    r#"\proof(title="Another proof"):"#,
+                    r"\textnormal[For $ x=0 $]",
+                    r"First \textnormal[part] only",
+                    "]Sixth.",
+                    "\\proof:\n    Default.",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ams_proof_title_keeps_its_reference_and_end_mark_on_the_display() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

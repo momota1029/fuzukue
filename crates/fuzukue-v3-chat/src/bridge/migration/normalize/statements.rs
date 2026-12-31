@@ -6,6 +6,53 @@ use serde_json::Value;
 
 pub(super) mod design;
 
+// amsthm supplies the punctuation and the italic shape separately. Only
+// lift \textup into a heading option when it covers the complete title.
+// A reference, formula or adjoining text still needs the rich title.
+pub(super) fn proof_title(value: &str) -> Option<(String, bool)> {
+    // The environment and amsthm's inner \item can each strip one
+    // protective group around a title containing a closing bracket.
+    let mut value = value.trim();
+    for _ in 0..2 {
+        let Some((inner, "")) = group(value) else {
+            break;
+        };
+        value = inner.trim();
+    }
+    if let Some(("textup", tail)) = super::command(value) {
+        let (body, rest) = group(tail)?;
+        return rest
+            .trim()
+            .is_empty()
+            .then_some((jsclasses::heading(body)?, true));
+    }
+    let text = jsclasses::heading(value)?;
+    (!value.ends_with(['.', '!', '?'])).then_some((text, false))
+}
+
+#[test]
+fn only_plain_complete_proof_titles_become_string_arguments() {
+    for (value, title, upright) in [
+        (r"\textup{[First case]}", "[First case]", true),
+        (r"{\textup {Proof?}}", "Proof?", true),
+        (r"{{A [third] case}}", "A [third] case", false),
+        ("Other proof", "Other proof", false),
+    ] {
+        assert_eq!(proof_title(value), Some((title.to_owned(), upright)));
+    }
+    for rich in [
+        r"\textup{Part} of the proof",
+        r"\textup{Proof of Lemma~\ref{lem:left}}",
+        r"\textup{Case $x=0$}",
+        r"\textup{A}\textit{B}",
+        r"\textup{A",
+        r"\textupper{B}",
+        r"Regular?",
+    ] {
+        assert_eq!(proof_title(rich), None, "{rich}");
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Statements {
     declarations: BTreeMap<String, (String, String)>,
@@ -25,6 +72,7 @@ pub(super) struct Statements {
     continued: super::BTreeSet<usize>,
     steps: BTreeMap<usize, StepHeading>,
     proof: Option<(String, bool)>,
+    pub(super) proof_heading_depth: Option<usize>,
 }
 
 pub(super) struct StepHeading {
@@ -745,6 +793,16 @@ impl Document {
         body
     }
 
+    // In amsthm the outermost level of a proof heading is normal-weight
+    // italic. Only at this level is \textup equivalent to \textnormal.
+    // Nested bold and sans groups own their own choice of family.
+    pub(super) fn render_proof_heading(&mut self, title: &str, depth: usize) -> Result<()> {
+        let saved = self.statements.proof_heading_depth.replace(depth);
+        let result = self.render_title(title, depth);
+        self.statements.proof_heading_depth = saved;
+        result
+    }
+
     // amsthm opens a trivlist. Its heading and the QED box both belong
     // to the running text, including when a proof starts on a new line.
     pub(super) fn js_proof(&mut self, body: &str, depth: usize, manual: bool) -> Result<()> {
@@ -765,11 +823,16 @@ impl Document {
             .proof
             .get_or_insert_with(|| (name.to_owned(), js.proof_bold))
             .0;
-        let plain = jsclasses::heading(&heading).filter(|_| !heading.ends_with(['.', '!', '?']));
+        let plain = proof_title(&heading);
         let rich = plain.is_none();
         let mut opts = vec![];
-        if let Some(title) = plain.filter(|s| s != default) {
-            opts.push(format!("title=\"{}\"", verbatim::quoted(&title, false)));
+        if let Some((title, upright)) = plain {
+            if &title != default || upright {
+                opts.push(format!("title=\"{}\"", verbatim::quoted(&title, false)));
+            }
+            if upright {
+                opts.push("upright=true".into());
+            }
         }
         if manual {
             opts.push("mark=false".into());
@@ -785,7 +848,7 @@ impl Document {
         self.emit(format!("\\proof{args}{{"));
         if rich {
             self.emit(r"\proof_title[");
-            self.render_title(&heading, depth + 1)?;
+            self.render_proof_heading(&heading, depth + 1)?;
             if !heading.ends_with(['.', '!', '?']) {
                 self.emit(r#"\chars(".")"#);
             }

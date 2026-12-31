@@ -60,7 +60,7 @@ use std::collections::BTreeMap;
 // Version 29 accounts for title glue, rule boundaries, centered panes
 // and the distinction between upright math and prose.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 29;
+const LAYOUT_VERSION: u64 = 30;
 
 #[derive(Deserialize)]
 struct Layout {

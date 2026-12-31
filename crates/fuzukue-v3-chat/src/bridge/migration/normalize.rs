@@ -3746,20 +3746,22 @@ impl Document {
                             self.paragraph();
                             let body = if let Some((title, rest)) = option(body) {
                                 let title = title.trim();
-                                if let Some(plain) = jsclasses::heading(title)
-                                    .filter(|_| !title.ends_with(['.', '!', '?']))
-                                {
+                                if let Some((plain, upright)) = statements::proof_title(title) {
+                                    let shape = if upright { ", upright=true" } else { "" };
                                     self.emit(format!(
-                                        "\\proof(title=\"{}\"){{",
+                                        "\\proof(title=\"{}\"{shape}){{",
                                         verbatim::quoted(&plain, false)
                                     ));
                                 } else {
                                     self.emit(r"\proof{\proof_heading[");
-                                    self.render_title(title, depth + 1)?;
+                                    self.render_proof_heading(title, depth + 1)?;
                                     if !title.is_empty() && !title.ends_with(['.', '!', '?']) {
                                         self.text.push('.');
                                     }
-                                    self.emit("] ");
+                                    // proof_heading supplies the class's
+                                    // gap. A source space would add a
+                                    // second word space before the body.
+                                    self.emit("]");
                                 }
                                 rest
                             } else {
@@ -5658,8 +5660,9 @@ impl Document {
                             Some(r"\textit[")
                         } else if sans {
                             Some(r"\sans_serif[")
-                        } else if cmd == "textnormal"
-                            && self.layout.ams.is_some()
+                        } else if (cmd == "textnormal" && self.layout.ams.is_some()
+                            || matches!(cmd, "textnormal" | "textup")
+                                && self.statements.proof_heading_depth == Some(depth))
                             && !body.contains("\n\n")
                         {
                             Some(r"\textnormal[")

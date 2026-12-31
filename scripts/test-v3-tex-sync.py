@@ -153,7 +153,7 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 29
+    assert saved["reference_pdf"]["layout_version"] >= 30
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
@@ -625,6 +625,41 @@ Other $\mathrm{F}_i$.
     expected = source.replace(br"\mathrm{Sep}", br"\mathrm{Diam}").replace(b"{F}", b"{G}")
     assert main.read_bytes() == expected, main.read_bytes()
     assert "upright(G)_i" in draft.read_text(encoding="utf8")
+    request(root, "clean", DRAFT, "sync")
+
+
+def proof_titles(root):
+    fixture(root)
+    main, draft = root / ENTRY, root / DRAFT
+    source = br"""\documentclass{amsart}
+\begin{document}
+\begin{proof}[\textup{[First case]}] % author
+Left unchanged.
+\end{proof}
+
+\begin{proof}[Another proof]
+Right unchanged.
+\end{proof}
+
+Another paragraph.
+\end{document}
+""".replace(b"\n", b"\r\n")
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    yu = draft.read_text(encoding="utf8")
+    assert r'\proof(title="[First case]", upright=true):' in yu, yu
+    change(draft, "[First case]", "[Second case]")
+    change(main, "Another paragraph.", "Revised paragraph.")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(b"First case", b"Second case").replace(b"Another paragraph", b"Revised paragraph")
+    assert main.read_bytes() == expected, main.read_bytes()
+    assert "Revised paragraph." in draft.read_text(encoding="utf8")
+    change(main, "[Second case]", "[Third case]")
+    request(root, "applied", DRAFT, "sync")
+    revised = draft.read_text(encoding="utf8")
+    assert r'\proof(title="[Third case]", upright=true):' in revised, revised
+    assert r'\proof(title="Another proof"):' in revised, revised
+    assert revised.count("upright=true") == 1, revised
     request(root, "clean", DRAFT, "sync")
 
 
@@ -4739,6 +4774,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, proof_titles, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
