@@ -399,7 +399,23 @@ impl<'a> Correspondence<'a> {
                 let gap = &file[pair[0].end()..pair[1].offset];
                 ensure!(gap.trim().is_empty(), "変更範囲に TeX のコメントがあります");
             }
-            (a.leaf, a.offset, b.end())
+            // A space terminating a control word is consumed by TeX.
+            // When a control symbol takes its place (\lVert A becomes
+            // \left\|A), remove that one separator only if the export
+            // joins the symbol to the very same next token.
+            let remove_separator = self.tex
+                && !after.is_empty()
+                && old_next.zip(next(after.end)).is_some_and(|(old, new)| {
+                    let last = self.new[after.end - 1];
+                    old.leaf == b.leaf
+                        && old.value == new.value
+                        && file.get(b.end()..old.offset) == Some(" ")
+                        && joins_control_word(b.value, old.value)
+                        && last.end() == new.offset
+                        && last.value.starts_with('\\')
+                        && !joins_control_word(last.value, new.value)
+                });
+            (a.leaf, a.offset, b.end() + usize::from(remove_separator))
         } else {
             // Use a neighbouring token in the same text run. Do not cross
             // a label argument, comment, environment delimiter or input.
@@ -1137,6 +1153,56 @@ fn math_edits_keep_control_words_and_outside_prose_separate() -> Result<()> {
         original.replace_range(patch.start..patch.end, &patch.text);
     }
     assert_eq!(original, r"For $x\ast y$ we have $ z $.");
+    Ok(())
+}
+
+#[test]
+fn switching_control_words_and_symbols_respects_the_requested_separator() -> Result<()> {
+    let fixed = r"$\lVert A\rVert_p$";
+    let scaled = r"$\left\|A\right\|_p$";
+    for (from, to, original, expected) in [
+        (fixed, scaled, fixed, scaled),
+        (scaled, fixed, scaled, fixed),
+        (
+            fixed,
+            r"$\left\| A\right\|_p$",
+            fixed,
+            r"$\left\| A\right\|_p$",
+        ),
+        (
+            fixed,
+            scaled,
+            r"$\lVert  A\rVert_p$",
+            r"$\left\|  A\right\|_p$",
+        ),
+        (
+            fixed,
+            scaled,
+            "$\\lVert\r\n  A\\rVert_p$",
+            "$\\left\\|\r\n  A\\right\\|_p$",
+        ),
+        (
+            fixed,
+            scaled,
+            "$\\lVert % keep\n A\\rVert_p$",
+            "$\\left\\| % keep\n A\\right\\|_p$",
+        ),
+    ] {
+        let files = BTreeMap::from([("part.tex".into(), original.into())]);
+        let leaves = [Leaf {
+            path: "part.tex".into(),
+            start: 0,
+            end: original.len(),
+        }];
+        let mut result = original.to_owned();
+        for patch in transfer(from, to, &files, &leaves, true, &serde_json::Value::Null)?
+            .into_iter()
+            .rev()
+        {
+            result.replace_range(patch.start..patch.end, &patch.text);
+        }
+        assert_eq!(result, expected, "{original:?}");
+    }
     Ok(())
 }
 

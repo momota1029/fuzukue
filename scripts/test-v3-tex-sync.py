@@ -780,6 +780,22 @@ Groups $(\binom{n}{k})$ and $\{\underline{d}\}$. % plain outer delimiters
     assert main.read_bytes() == expected, main.read_bytes()
     request(root, "clean", DRAFT, "sync")
 
+    # Switching the delimiters twice must not leave a whitespace-only diff.
+    change(draft, "fixed(|| Z ||)", "lr(|| Z ||)")
+    change(draft, "lr(|| C ||)", "fixed(|| C ||)")
+    change(main, r"\underline{d}", r"\underline{e}")
+    request(root, "applied", DRAFT, "sync")
+    expected = expected.replace(br"\underline{d}", br"\underline{e}")
+    switched = expected.replace(br"\lVert Z\rVert", br"\left\|Z\right\|")
+    switched = switched.replace(br"\left\|C\right\|", br"\lVert C\rVert")
+    assert main.read_bytes() == switched, main.read_bytes()
+    assert "underline(e)" in draft.read_text(encoding="utf8")
+    change(draft, "lr(|| Z ||)", "fixed(|| Z ||)")
+    change(draft, "fixed(|| C ||)", "lr(|| C ||)")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == expected, main.read_bytes()
+    request(root, "clean", DRAFT, "sync")
+
 
 def perpendicular_symbols(root):
     fixture(root)
