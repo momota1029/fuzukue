@@ -542,6 +542,21 @@ fn ensured_text_symbol(body: &str) -> Option<char> {
 }
 
 #[test]
+fn ptex_beamer_keeps_explicit_dash_boundaries_on_reimport() -> Result<()> {
+    let source = r"\documentclass[dvipdfmx]{beamer}
+\begin{document}
+\begin{frame}
+本文\textemdash{}\textemdash{}続き X---Y A\textendash{}B
+\end{frame}
+\end{document}";
+    let ptex = Document::parse(source, false)?;
+    assert!(ptex.text.contains("本文――続き X—Y A–B"), "{}", ptex.text);
+    let other = Document::parse(&source.replace("[dvipdfmx]", ""), false)?;
+    assert!(other.text.contains("本文——続き X—Y A–B"), "{}", other.text);
+    Ok(())
+}
+
+#[test]
 fn exported_text_symbols_keep_their_order_and_leave_math_alone() -> Result<()> {
     let mut doc = Document::default();
     doc.render(
@@ -4730,6 +4745,10 @@ impl Document {
                 | "textquoteleft" | "textquoteright" | "lq" | "rq" => {
                     self.text.push(match cmd {
                         "textendash" => '–',
+                        // Yuami encodes a Japanese horizontal bar (U+2015)
+                        // as \textemdash{}. Keep adjacent bars separate on
+                        // export instead of merging them into a run of '-'.
+                        "textemdash" if self.layout.slides_ptex && t.starts_with("{}") => '―',
                         "textemdash" => '—',
                         "textquotedblleft" => '“',
                         "textquotedblright" => '”',
