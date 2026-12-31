@@ -58,10 +58,26 @@ def upright(char):
     return char
 
 
-# jsclasses uses the original pair of pieces and -3mu overlap. In
-# standard Yumark each long arrow should remain a single PDF glyph.
+# Both TeX classes use the original pair of pieces and a -3mu overlap.
+# The editable symbol and the exported TeX command each stay intact.
 JOINED = {"⟶": "−→", "⟵": "←−", "⟷": "←→",
-          "⟹": "=⇒", "⟸": "⇐=", "⟺": "⇐⇒"}
+          "⟹": "=⇒", "⟸": "⇐=", "⟺": "⇐⇒", "⊨": "|="}
+
+
+def check_join(cmd, pieces, origins, tex):
+    # The fixtures use 10pt Computer Modern. A takes 3/4 em, the relation
+    # has 5mu on each side, and \joinrel takes 3mu off the first advance.
+    mu = 10 * 72 / 72.27 / 18
+    widths = {"|": 5, "−": 14, "=": 14, "←": 18, "→": 18, "⇐": 18, "⇒": 18}
+    first = .75 * 18 + 5
+    second = first + widths[pieces[0]] - 3
+    last = second + widths[pieces[1]] + 5
+    x0, y0 = origins[0]
+    for (x, y), offset in zip(origins[1:], (first, second, last), strict=True):
+        if abs(x - x0 - offset * mu) > .04 or abs(y - y0) > .04:
+            raise ValueError(f"\\{cmd} has incorrectly joined pieces at {origins}")
+    if not re.search(r"\\%s\b" % cmd, tex):
+        raise ValueError(f"lost \\{cmd} in exported TeX")
 
 
 def check(tool, folder, cases, cls):
@@ -72,20 +88,28 @@ def check(tool, folder, cases, cls):
     chunks.append(r"\end{document}")
     src.write_text("\n\n".join(chunks), encoding="utf-8")
     out = folder / "converted"
-    subprocess.run([tool, src, "--root", folder, "--out", out, "--pdf", "--no-reference"],
+    export = any(expected in JOINED for _, expected in cases)
+    subprocess.run([tool, src, "--root", folder, "--out", out, "--pdf", "--no-reference",
+                    *(["--tex"] if export else [])],
                    check=True, timeout=90)
+    tex = (out / "main.tex").read_text(encoding="utf-8") if export else ""
     article = (out / "main.yu").read_text(encoding="utf-8").split("\n...\n")[-1]
     spellings = re.findall(r"\$\s*A\s*([^$]+?)\s*B\s*\$", article)
     if len(spellings) != len(cases) or r"\literal(" in article:
         raise ValueError(f"unconverted formula in {article}")
     with pymupdf.open(out / "main.pdf") as pdf:
-        text = "".join(page.get_text() for page in pdf)
-    glyphs = re.findall("[A𝐴](.*?)[B𝐵]", "".join(text.split()))
+        chars = [c for page in pdf for block in page.get_text("rawdict", flags=0)["blocks"]
+                 for line in block.get("lines", []) for span in line["spans"]
+                 for c in span["chars"] if c["c"].strip()]
+    text = "".join(c["c"] for c in chars)
+    glyphs = list(re.finditer("[A𝐴](.*?)[B𝐵]", text))
     if len(glyphs) != len(cases):
         raise ValueError(f"could not isolate glyphs in {text!r}")
-    for (cmd, expected), found, name in zip(cases, glyphs, spellings):
-        if cls == "jsarticle":
-            expected = JOINED.get(expected, expected)
+    for (cmd, expected), match, name in zip(cases, glyphs, spellings):
+        found = match[1]
+        if expected in JOINED:
+            expected = JOINED[expected]
+            check_join(cmd, expected, [c["origin"] for c in chars[match.start():match.end()]], tex)
         if "".join(map(upright, found)) != expected:
             raise ValueError(f"\\{cmd} gave {found} instead of {expected}")
         if not re.fullmatch(r"[A-Za-z]+(?:\.[A-Za-z]+)*|\*|<?[-=]>|[<>!]=", name.strip()):
