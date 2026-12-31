@@ -61,8 +61,8 @@ use std::collections::BTreeMap;
 // and the distinction between upright math and prose.
 // Version 30 measures proof headings, theorem lists, implication arrows,
 // math commas and Japanese dashes.
-// Version 31 accounts for \bmod spacing, AMS ties, scalable norms and
-// the height of delimiters around products with compound exponents.
+// Version 31 accounts for \bmod spacing, AMS ties, scalable norms,
+// delimiter height and spacing, and optical margins on equation numbers.
 // Only re-fit against the exact original PDF.
 const LAYOUT_VERSION: u64 = 31;
 

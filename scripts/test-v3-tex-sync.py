@@ -757,12 +757,15 @@ def norm_delimiters(root):
 Fixed $\lVert A\rVert_p$ and ordinary $\|X\|_q$. % author
 
 Scaled $\left\|B\right\|_{(d)}$. % editor
+
+Groups $(\binom{n}{k})$ and $\{\underline{d}\}$. % plain outer delimiters
 \end{document}
 """.replace(b"\n", b"\r\n")
     main.write_bytes(source)
     request(root, "applied", action="sync")
     yu = draft.read_text(encoding="utf8")
-    for word in ("fixed(|| A ||)_p", "|| X ||_q", "lr(|| B ||)_((d))"):
+    for word in ("fixed(|| A ||)_p", "|| X ||_q", "lr(|| B ||)_((d))",
+                 "fixed((binom(n,k)))", "fixed(brace.l underline(d) brace.r)"):
         assert word in yu, (word, yu)
     change(draft, "lr(|| B ||)", "lr(|| C ||)")
     change(main, r"\lVert A", r"\lVert Y")
@@ -771,8 +774,10 @@ Scaled $\left\|B\right\|_{(d)}$. % editor
     assert main.read_bytes() == expected, main.read_bytes()
     assert "fixed(|| Y ||)_p" in draft.read_text(encoding="utf8")
     change(draft, "fixed(|| Y ||)", "fixed(|| Z ||)")
+    change(draft, "binom(n,k)", "binom(n,j)")
     request(root, "applied", DRAFT, "sync")
-    assert main.read_bytes() == expected.replace(br"\lVert Y", br"\lVert Z"), main.read_bytes()
+    expected = expected.replace(br"\lVert Y", br"\lVert Z").replace(br"\binom{n}{k}", br"\binom{n}{j}")
+    assert main.read_bytes() == expected, main.read_bytes()
     request(root, "clean", DRAFT, "sync")
 
 
