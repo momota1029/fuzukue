@@ -2010,6 +2010,24 @@ preview.21 では、Beamer のスライドで行と列の配置を取得でき�
 `math` を省くと従来どおりセリフの数式になります。
 `\usetheme{Boadilla}` と `\setbeamertemplate{footline}[frame number]` を
 組み合わせた場合は `theme = "Boadilla"` を保ち、同じ規則で数式書体を引き継ぎます。
+第1階層の番号と箇条書きには、テーマに合わせて丸いマーカーが付きます。
+`\usecolortheme{seagull}` を指定すると、番号は灰色の丸の中に黒字で入ります。
+`\setbeamertemplate{itemize item}{$\bullet$}` は箇条書きだけを黒丸にします。
+`\item[(*)]` のようなラベルはそのまま表示し、その項目は番号に数えません。
+通常のフレームで項目の間に置いた `\pause` は、書き出し後も同じリストに残ります。
+項目の直前で `\pause` を追加・削除して同期すると、元の `\item` の字下げと改行形式を保ちます。
+
+和文を含む Boadilla では、フォントによって `1em` の実寸が変わります。
+例えば 8 pt で組むと、標準の Computer Modern Sans では約 8.5 pt、
+OpenType の Latin Modern Sans では 8 pt です。書き出した XeLaTeX の
+`\setCJKsansfont` と和欧文間の空きから `japanese` の指定を復元するため、
+再び取り込んでも既定の余白は `margin` として追加されません。
+元の `\setbeamersize` で明示した余白はそちらを優先します。
+
+pLaTeX・upLaTeX で書いたスライドでは、和文文字の直後にあるソース上の改行は
+通常の空白になりません。例えば「比較で」の次の行が `normalized` なら、
+`.yu` では `比較でnormalized` となり、組版時に和欧文間の空きが入ります。
+同じ行で打った空白や段落を区切る空行は残ります。LF と CRLF で同じ扱いです。
 
 標準のスライドで数式だけをセリフに変えるには、移行した `.yu` の
 `font = slide_font(math = "sansmath"),` の行を削除して同期します。

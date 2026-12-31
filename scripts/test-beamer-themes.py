@@ -753,6 +753,116 @@ def test_small_fences(converter, root):
     print("8pt Beamer subscript parentheses and brackets OK")
 
 
+def test_boadilla_lists(converter, root, size, gray=False, dot=False):
+    # Check both shape and text. A numbered ball is a PGF shading with
+    # a small selectable digit, while the unnumbered one has no text.
+    tex = (rf"\documentclass[aspectratio=169,{size}pt]{{beamer}}" + "\n"
+           + "\\usetheme{Boadilla}\n"
+           + ("\\usecolortheme{seagull}\n" if gray else "")
+           + ("\\setbeamertemplate{itemize item}{$\\bullet$}\n" if dot else "") + r"""
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\begin{document}
+\begin{frame}{Numbers}
+  \begin{enumerate}
+    \setcounter{enumi}{8}
+    \item First
+    \item[(*)] Hold
+    \item Last
+  \end{enumerate}
+\end{frame}
+\begin{frame}{Items}
+  \begin{itemize}
+    \item Gamma
+    \item Delta
+  \end{itemize}
+\end{frame}
+\begin{frame}{Steps}
+  \begin{enumerate}
+    \item Red
+    \pause
+    \item Blue
+  \end{enumerate}
+\end{frame}
+\end{document}
+""")
+    text, draft = classic_draft(converter, root, tex, engine="pdflatex", export=True)
+    if r'\item_label("(*)")' not in text or r"\item_at(9)" not in text:
+        raise ValueError("missing list counter or explicit label")
+    returned = (draft / "main.tex").read_text(encoding="utf-8")
+    body = returned.split(r"\begin{document}", 1)[1]
+    steps = r"\item Red \pause \item Blue"
+    if steps not in " ".join(body.split()) or r"\yuAt" in body:
+        raise ValueError("the pause or the list structure was lost")
+    if (r"\setbeamertemplate{itemize item}{$\bullet$}" in returned) != dot:
+        raise ValueError("the itemize override was changed")
+    if "frameTitle" in returned:
+        raise ValueError("redundant RGB override of the Boadilla theme")
+    again, second = classic_draft(converter, root / "second", returned, engine="pdflatex", export=True)
+    if again != text or (second / "main.tex").read_text(encoding="utf-8") != returned:
+        raise ValueError("Boadilla list source changed on the second import")
+
+    def markers(page, end):
+        clip = pymupdf.Rect(0, 60, end, 169)
+        positions = [(ch["c"], *ch["origin"], span["size"])
+                     for b in page.get_text("rawdict", flags=0, clip=clip)["blocks"]
+                     for line in b["lines"] for span in line["spans"]
+                     for ch in span["chars"] if not ch["c"].isspace()]
+        image = page.get_pixmap(matrix=pymupdf.Matrix(8, 8), clip=clip)
+        return positions, image.samples
+
+    with pymupdf.open(root / "test.pdf") as src, pymupdf.open(draft / "main.pdf") as out:
+        for a, b, word in zip(src, out, ("First", "Gamma", "Red", "Red"), strict=True):
+            x = a.search_for(word)[0].x0
+            if abs(x - b.search_for(word)[0].x0) > .05:
+                raise ValueError(f"changed {size}pt list margin for {word}")
+            before, rgb = markers(a, x - .75)
+            after, rendered = markers(b, x - .75)
+            for u, v in zip(before, after, strict=True):
+                if u[0] != v[0] or max(abs(i-j) for i, j in zip(u[1:], v[1:])) > .05:
+                    raise ValueError(f"changed {size}pt label on page {a.number+1}: {u} vs {v}")
+            ink = 255 * len(rgb) - sum(rgb)
+            error = sum(abs(i-j) for i, j in zip(rgb, rendered, strict=True))
+            if not ink or error > .15 * ink:
+                raise ValueError(f"changed {size}pt marker shading on page {a.number+1}")
+    print(f"Boadilla {size}pt labels, manual item and pause OK")
+
+
+def test_boadilla_japanese(converter, root):
+    # With luatexja-fontspec the body quad at 8pt is 8pt, not the
+    # 8.5pt optical CMSS quad. Both the margin and the label use it.
+    tex = r"""\documentclass[aspectratio=169,8pt]{beamer}
+\usepackage{luatexja-fontspec}
+\usetheme{Boadilla}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\begin{document}
+\begin{frame}{Notes}
+  \begin{enumerate}
+    \item First 通常
+    \item Second 末尾
+  \end{enumerate}
+\end{frame}
+\end{document}
+"""
+    first, draft = classic_draft(converter, root, tex, export=True)
+    returned = (draft / "main.tex").read_text(encoding="utf-8")
+    if 'japanese = "mincho"' not in first or "margin =" in first or r"\setbeamersize" in returned:
+        raise ValueError("Boadilla should use the default OpenType margins")
+    second, output = classic_draft(converter, root / "second", returned, engine="xelatex", export=True)
+    if first != second or (output / "main.tex").read_text(encoding="utf-8") != returned:
+        raise ValueError("The Japanese face or margin changed on reimport")
+    with pymupdf.open(root / "test.pdf") as src:
+        for path in [draft / "main.pdf", root / "second/test.pdf", output / "main.pdf"]:
+            with pymupdf.open(path) as result:
+                for word in ("First", "Second"):
+                    a = src[0].search_for(word)[0].x0
+                    b = result[0].search_for(word)[0].x0
+                    if abs(a-b) > .05:
+                        raise ValueError(f"8pt Japanese list shifted by {b-a:.3f} bp in {path}")
+    print("Japanese Boadilla list margins and reimport OK")
+
+
 def glyphs(page):
     return [(char["c"], span["color"], *char["origin"], span["size"])
             for block in page.get_text("rawdict")["blocks"]
@@ -834,6 +944,9 @@ if __name__ == "__main__":
         for serif in (False, True):
             test_stock_math(args.converter.resolve(), Path(scratch) / f"math-{serif}", serif)
         test_small_fences(args.converter.resolve(), Path(scratch) / "small-fences")
+        for size, gray, dot in ((8, False, True), (9, True, True), (11, False, False), (12, True, False)):
+            test_boadilla_lists(args.converter.resolve(), Path(scratch) / f"lists-{size}", size, gray, dot)
+        test_boadilla_japanese(args.converter.resolve(), Path(scratch) / "lists-ja")
         for options in ("11pt", "aspectratio=169,10pt", "12pt", "9pt", "8pt"):
             test_classic_sizes(args.converter.resolve(), Path(scratch) / options, options)
         test_figure_columns(args.converter.resolve(), Path(scratch) / "figures")
