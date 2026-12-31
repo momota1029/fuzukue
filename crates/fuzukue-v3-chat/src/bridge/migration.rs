@@ -4977,6 +4977,27 @@ Last section.
     }
 
     #[test]
+    fn literal_japanese_dashes_and_western_ligatures_keep_distinct_widths() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsthm}
+\newtheorem{lemma}{Lemma}
+\begin{document}
+\section*{A–B}
+Names Arzelà–Ascoli, 4--5 and 6–7.
+\begin{lemma}[Left–Right]Statement.\end{lemma}
+\begin{proof}[A–B]Proof text.\end{proof}
+\end{document}",
+            &[
+                r"\section_title[A\ja_dash;B]",
+                r"Arzelà\ja_dash;Ascoli, 4–5 and 6\ja_dash;7.",
+                r"\theorem_note[Left\ja_dash;Right]",
+                r"\proof_title[A\ja_dash;B",
+            ],
+        )
+    }
+
+    #[test]
     fn section_sign_keeps_the_latin_face_in_headings_and_running_text() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass[uplatex,dvipdfmx]{jsarticle}

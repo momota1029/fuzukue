@@ -430,6 +430,10 @@ fn headers(preamble: &str) -> Option<String> {
 }
 
 impl Layout {
+    pub(super) fn ptex(&self) -> bool {
+        self.ams_ptex || self.js.as_ref().is_some_and(|j| j.ptex)
+    }
+
     pub(super) fn styled_frame(&self) -> bool {
         self.flowing || self.screen.classic || self.theme.as_ref().is_some_and(|t| t.precise())
     }

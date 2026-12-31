@@ -622,6 +622,34 @@ fn literal_escapes_survive_a_second_import() {
 }
 
 #[test]
+fn only_ptex_prose_uses_the_japanese_dash_marker() {
+    for (class, ptex) in [
+        ("[uplatex]{jsarticle}", true),
+        ("[uplatex]{jsbook}", true),
+        ("[uplatex]{jsreport}", true),
+        ("[uplatex]{amsart}", true),
+        ("[uplatex]{bxjsarticle}", true),
+        ("[xelatex]{bxjsarticle}", false),
+        ("{ltjsarticle}", false),
+        ("{article}", false),
+        ("{amsart}", false),
+    ] {
+        let tex = format!(
+            r"\documentclass{class}
+\begin{{document}}
+A–B and C--D, \textendash{{}} \verb|x–y| \url{{https://example.org/a–b}}
+\end{{document}}"
+        );
+        let doc = Document::parse(&tex, false).unwrap();
+        let signs = doc.markers.iter().filter(|s| *s == r"\ja_dash;").count();
+        assert_eq!(signs, usize::from(ptex), "{class} {:?}", doc.markers);
+        assert!(doc.text.contains("C–D"), "{class} {}", doc.text);
+        assert!(doc.markers.iter().any(|s| s.contains("x–y")));
+        assert!(doc.markers.iter().any(|s| s.contains("a–b")));
+    }
+}
+
+#[test]
 fn dashes_in_every_document_class_leave_urls_and_code_unchanged() {
     let mut d = Document::default();
     d.render(r"頁 10--20 A---B a-b \textendash{} X\textemdash{}Y ", 0)

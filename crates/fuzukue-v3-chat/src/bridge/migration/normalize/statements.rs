@@ -823,7 +823,7 @@ impl Document {
             .proof
             .get_or_insert_with(|| (name.to_owned(), js.proof_bold))
             .0;
-        let plain = proof_title(&heading);
+        let plain = proof_title(&heading).filter(|_| !(js.ptex && heading.contains('–')));
         let rich = plain.is_none();
         let mut opts = vec![];
         if let Some((title, upright)) = plain {
@@ -993,8 +993,10 @@ impl Document {
         self.statements
             .blocks
             .insert(self.text.len(), self.statements.declarations[kind].clone());
-        let simple =
-            jsclasses::heading(title).filter(|_| !self.layout.js.as_ref().is_some_and(|j| j.xe));
+        let simple = jsclasses::heading(title).filter(|_| {
+            !self.layout.js.as_ref().is_some_and(|j| j.xe)
+                && !(self.layout.ptex() && title.contains('–'))
+        });
         self.statements
             .named
             .insert(self.text.len(), (kind.to_owned(), simple.clone()));

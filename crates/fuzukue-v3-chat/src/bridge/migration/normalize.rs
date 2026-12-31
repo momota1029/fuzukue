@@ -2800,11 +2800,22 @@ impl Document {
                         .find(|c: char| c.is_whitespace() || "\\{}$".contains(c))
                         .unwrap_or(s.len());
                     let url = &s[..end];
-                    if url.contains("--") || url.contains("``") || url.contains("''") {
+                    if url.contains("--")
+                        || url.contains("``")
+                        || url.contains("''")
+                        || self.layout.ptex() && url.contains('–')
+                    {
                         self.plain_or_literal(url);
                         s = &s[end..];
                         continue;
                     }
+                }
+                // upTeX reads a literal en dash through the Japanese
+                // font metric. Keep the Latin -- ligature on its own path.
+                if c == '–' && self.layout.ptex() {
+                    self.emit(r"\ja_dash;");
+                    s = &s[c.len_utf8()..];
+                    continue;
                 }
                 if let Some((mark, skip)) = text_ligature(s) {
                     self.text.push(mark);
@@ -2843,14 +2854,14 @@ impl Document {
                 // (including our generated markers) into a literal block.
                 let at_line_start = |text: &str| {
                     let left = text.trim_end_matches([' ', '\t']);
-                    // A visible section sign already occupies this line.
+                    // A visible sign already occupies this line.
                     // Its number and period cannot introduce a list.
                     let sign = left
                         .strip_suffix('\u{e001}')
                         .and_then(|s| s.rsplit_once('\u{e000}'))
                         .and_then(|(_, s)| s.parse::<usize>().ok())
                         .and_then(|id| self.markers.get(id))
-                        .is_some_and(|s| s == r"\section_sign;");
+                        .is_some_and(|s| matches!(s.as_str(), r"\section_sign;" | r"\ja_dash;"));
                     left.is_empty() || left.ends_with(['\n', '\u{e001}']) && !sign
                 };
                 let prefix = match c {
@@ -3746,7 +3757,9 @@ impl Document {
                             self.paragraph();
                             let body = if let Some((title, rest)) = option(body) {
                                 let title = title.trim();
-                                if let Some((plain, upright)) = statements::proof_title(title) {
+                                if let Some((plain, upright)) = statements::proof_title(title)
+                                    .filter(|_| !(self.layout.ptex() && title.contains('–')))
+                                {
                                     let shape = if upright { ", upright=true" } else { "" };
                                     self.emit(format!(
                                         "\\proof(title=\"{}\"{shape}){{",
