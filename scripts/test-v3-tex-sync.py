@@ -3310,6 +3310,11 @@ def named_references(root):
 
 
 def manual_references(root):
+    for style in ("default", "amsplain"):
+        manual_list_width(root / style, style)
+
+
+def manual_list_width(root, style):
     root.mkdir(exist_ok=True, parents=True)
     tex, yu = root / "source.tex", root / "source.yu"
     original = r"""\documentclass{amsart}
@@ -3323,9 +3328,15 @@ We refer to \cite{example} and \cite{next}.
 \end{thebibliography}
 \end{document}
 """.replace("\n", "\r\n").encode()
+    if style == "amsplain":
+        original = original.replace(
+            br"\begin{thebibliography}",
+            b"\\bibliographystyle{amsplain} % keep\r\n\\begin{thebibliography}",
+        )
     tex.write_bytes(original)
     request(root, "applied", tex.name, "sync")
     assert tex.read_bytes() == original
+    assert ('style="amsplain"' in yu.read_text(encoding="utf8")) == (style == "amsplain")
     change(yu, 'widest="99"', 'widest="999"')
     change(yu, "Second title", "Next title")
     request(root, "applied", yu.name, "sync")
@@ -3334,6 +3345,7 @@ We refer to \cite{example} and \cite{next}.
     change(tex, "thebibliography}{999}", "thebibliography}{9}")
     request(root, "applied", tex.name, "sync")
     assert 'widest="9"' in yu.read_text(encoding="utf8")
+    assert ('style="amsplain"' in yu.read_text(encoding="utf8")) == (style == "amsplain")
     request(root, "clean", yu.name, "sync")
 
 

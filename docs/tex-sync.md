@@ -842,6 +842,12 @@ amsart(hyphen_limit=2, manuscript::get())
 `"99"` を `"999"` に変えて同期すると、この環境の引数だけが変わります。
 逆方向の変更も同期できます。マクロなどを含む見本は自動で解釈しません。
 
+AMS 原稿で `\bibliographystyle{amsplain}` を指定した手書きの文献一覧は、
+たとえば `\reference_list(style="amsplain", widest="1", "References"):` として取り込みます。
+`\bibitem("one", "1")` の番号は一覧で `1.`、本文の `\citation("one")` で `[1]` になります。
+TeX に書き出すと `\bibliographystyle{amsplain}` と `thebibliography` 環境が残ります。
+`style` がなければ一覧も `[1]` のままです。
+
 和文の `\reference_section(widest="Kirszbraun", "参考文献"):` は、角括弧を含む
 見本の文字幅で2行目以降を下げます。`\bibitem[CG-R]{paper}` は
 `\bibitem("paper", "CG-R")` となり、指定ラベルを左に、自動番号を右に寄せます。

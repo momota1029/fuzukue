@@ -3520,6 +3520,26 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
         )
     }
     #[test]
+    fn amsplain_selects_the_manual_list_style_without_changing_the_citation() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+See \cite{one}.
+\bibliographystyle{amsplain}
+\begin{thebibliography}{1}
+\bibitem{one} First.
+\end{thebibliography}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\reference_list(style="amsplain", widest="1", "References"):"#,
+                r#"\bibitem("one", "1")"#,
+                r#"\citation("one")"#,
+            ],
+        )
+    }
+
+    #[test]
     fn ordered_bibliographies_have_an_explicit_scope() -> Result<()> {
         for (class, list) in [
             ("amsart", r#"\reference_list(widest="99", "#),

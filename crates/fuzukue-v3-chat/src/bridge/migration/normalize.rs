@@ -4087,6 +4087,8 @@ impl Document {
                                         self.layout.js.as_ref(),
                                         compact,
                                         self.captions.live,
+                                        self.layout.ams.is_some()
+                                            && self.bib_style == Some("amsplain"),
                                         if self.layout.ams.is_some() || self.layout.js.is_some() {
                                             sample
                                         } else {

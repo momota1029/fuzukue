@@ -12,6 +12,7 @@ pub(super) fn opening<'a>(
     class: Option<&super::jsclasses::Japanese>,
     compact: bool,
     english: bool,
+    amsplain: bool,
     sample: &str,
 ) -> (String, &'a str) {
     let js = class.is_some();
@@ -32,6 +33,7 @@ pub(super) fn opening<'a>(
         |j| super::verbatim::quoted(&j.reference_name, false),
     );
     let size = if js && compact { "compact=true, " } else { "" };
+    let style = if amsplain { "style=\"amsplain\", " } else { "" };
     // This argument reserves label space even if the author has not
     // entered all the references yet. Do not evaluate TeX in the sample.
     let width = if plain_label(sample) {
@@ -64,7 +66,7 @@ pub(super) fn opening<'a>(
         };
     }
     (
-        format!(r#"\{name}({size}{width}{align}{gap}"{title}"){{"#),
+        format!(r#"\{name}({style}{size}{width}{align}{gap}"{title}"){{"#),
         entries,
     )
 }
