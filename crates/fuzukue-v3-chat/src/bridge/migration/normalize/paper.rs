@@ -8,6 +8,7 @@ pub(super) struct Screen {
     pub height: f64,
     pub size: usize,
     pub classic: bool,
+    pub sans_math: bool,
     pub boadilla: bool,
     pub jot: f64,
     pub title: super::theme::StockTitle,
@@ -31,6 +32,7 @@ impl Default for Screen {
             height: 9.0 * CM,
             size: 11,
             classic: false,
+            sans_math: false,
             boadilla: false,
             jot: 3.0,
             title: Default::default(),
@@ -229,6 +231,7 @@ impl Screen {
             }
         }
         page.classic &= matches!(page.size, 8..=12) && page.left + page.right < page.width - 45.;
+        page.sans_math = page.classic && !page.boadilla && super::theme::stock_sans_math(preamble);
         page
     }
     fn set_dimensions(&mut self, w: f64, h: f64) {
@@ -438,6 +441,30 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_stock_beamer_without_a_math_override_requests_sans() {
+        let plain = r"\documentclass{beamer}";
+        let read = |p: &str| Screen::read(&format!("{plain}\n{p}")).sans_math;
+        assert!(read(""));
+        assert!(read(r"\usetheme{default}%\usefonttheme{professionalfonts}"));
+        assert!(read(r"\usefonttheme[stillsansserifmath]{serif}"));
+        for prefix in [
+            r"\usefonttheme[onlymath]{serif}",
+            r"\usefonttheme{professionalfonts}",
+            r"\usepackage{amsmath,newtxmath}",
+            r"\setmathfont{Latin Modern Math}",
+            r"\usetheme{Madrid}",
+            r"\usetheme{Boadilla}\setbeamertemplate{footline}[frame number]",
+        ] {
+            assert!(!read(prefix), "{prefix}");
+        }
+        assert!(!Screen::read(r"\documentclass[mathserif]{beamer}").sans_math);
+        assert!(!Screen::read(r"\documentclass{article}").sans_math);
+        let ja = Screen::read(r"\documentclass[dvipdfmx]{beamer}");
+        assert_eq!(ja.japanese, Some("ptex"));
+        assert!(ja.sans_math);
+    }
 
     #[test]
     fn japanese_face_is_independent_of_latin_heading_weight() {

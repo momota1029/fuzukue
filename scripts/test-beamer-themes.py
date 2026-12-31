@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise editable Japanese Beamer themes without reference-PDF assistance.
+"""Exercise editable standard and Japanese Beamer themes without reference-PDF assistance.
 
-Build only these fixed fixtures with XeLaTeX and LuaLaTeX, never user input.
+Build only these fixed fixtures with pdfLaTeX, XeLaTeX and LuaLaTeX, never user input.
 The reference PDFs live outside the importer directory. Compare glyph order
 and positions in physical points, including navigation and footers.
 """
@@ -629,18 +629,128 @@ def test_figure_columns(converter, root):
     print("column drawing size, stroke, centering, label and following paragraph OK")
 
 
-def classic_draft(converter, root, tex):
+def classic_draft(converter, root, tex, *, engine="lualatex", export=False):
     source = root / "input"
     source.mkdir(parents=True)
     for directory in (source, root):
         (directory / "test.tex").write_text(tex, encoding="utf-8")
-    subprocess.run(["lualatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
+    subprocess.run([engine, "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
                     "test.tex"], cwd=root, stdout=subprocess.PIPE, check=True, timeout=120)
-    subprocess.run([converter, "test.tex", "--out", "draft", "--no-reference", "--pdf"],
+    extra = ["--tex"] if export else []
+    subprocess.run([converter, "test.tex", "--out", "draft", "--no-reference", "--pdf", *extra],
                    cwd=source, check=True, stdout=subprocess.DEVNULL, timeout=120)
     draft = source / "draft"
     text = (draft / "main.yu").read_text(encoding="utf-8")
     return text, draft
+
+
+def test_stock_math(converter, root, serif):
+    # The inline frame and the display frame use different layout paths.
+    tex = r"""\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{amsmath,amssymb}
+\setbeamertemplate{navigation symbols}{}
+""" + ("\\usefonttheme[onlymath]{serif}\n" if serif else "") + r"""\begin{document}
+\begin{frame}{Inline}
+  A variable $x_{j}+y^{2}=10$ and a number $3$. An upright $\mathrm{Q}$.
+\end{frame}
+\begin{frame}{Operators}
+  \[ 23+x_{i_j}^{k}+\sin(t)-y=\mathrm{Sep}(A_2)\quad\alpha\leq\Gamma \]
+\end{frame}
+""" + ("" if serif else r"""\begin{frame}{Products}
+  \[ xy+VA+x_i y_j+r_{ij}+T_A+AB_2+Ty+f(g) \]
+\end{frame}
+\begin{frame}{Faces}
+  \[ ff+\operatorname{Var}(x)+\mathsf{Tor}(y)+\mathbf{C}+x\bmod n \]
+\end{frame}
+""") + r"""
+\end{document}
+"""
+    text, draft = classic_draft(converter, root, tex, engine="pdflatex", export=True)
+    stock = 'font = slide_font(math = "sansmath")'
+    if "classic = true" not in text or (stock in text) == serif or "upright(Q)" not in text:
+        raise ValueError(f"unexpected classic Beamer math settings\n{text}")
+    exported = (draft / "main.tex").read_text(encoding="utf-8")
+    if (r"\usefonttheme[onlymath]{serif}" in exported) != serif or r"\mathrm{Q}" not in exported:
+        raise ValueError("Beamer math alphabet changed during TeX export")
+    if not serif:
+        for title in ("Inline", "Operators", "Products", "Faces"):
+            if rf"\begin{{frame}}{{{title}}}" not in exported:
+                raise ValueError(f"missing editable frame title: {title}")
+        if (exported.count(r"\begin{equation*}") != 3 or r"\yuAt" in exported
+                or r"\usepackage{lmodern}" in exported):
+            raise ValueError("standard Beamer displays must remain editable in OT1")
+        again, next_draft = classic_draft(converter, root / "second", exported,
+                                          engine="pdflatex", export=True)
+        if (stock not in again or "align =" in again or "title_style(" in again
+                or (next_draft / "main.tex").read_text(encoding="utf-8") != exported):
+            raise ValueError("standard Beamer settings changed on the second import")
+    subprocess.run(["pdflatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
+                    "-jobname=returned", "main.tex"], cwd=draft, stdout=subprocess.PIPE,
+                   check=True, timeout=120)
+
+    def marks(doc):
+        result = {}
+        for page in doc:
+            for block in page.get_text("rawdict")["blocks"]:
+                for line in block.get("lines", []):
+                    for span in line["spans"]:
+                        for ch in span["chars"]:
+                            c = unicodedata.normalize("NFKC", ch["c"])
+                            if ch["origin"][1] > 55 and c in "xj3QΓα+=VACTyofg":
+                                mark = (span["font"], *ch["origin"], span["size"])
+                                result.setdefault((page.number, c), []).append(mark)
+        return result
+
+    with pymupdf.open(root / "test.pdf") as pdf:
+        expected = marks(pdf)
+    face = "LatinModernMath-Regular" if serif else "LMSans10-Oblique"
+    digit = "LatinModernMath-Regular" if serif else "LMSans10-Regular"
+    script = face if serif else "LMSans8-Oblique"
+    native = {(0, "x"): face, (0, "j"): script, (0, "3"): digit, (0, "Q"): "LMRoman10-Regular",
+              (1, "Γ"): digit, (1, "α"): "LatinModernMath-Regular", (1, "+"): digit}
+    if not serif:
+        native.update({(2, "V"): face, (3, "C"): "LMSans10-Bold", (3, "T"): digit})
+    for name in ("main.pdf", "returned.pdf"):
+        with pymupdf.open(draft / name) as pdf:
+            actual = marks(pdf)
+            if (len(pdf) != (2 if serif else 4) or expected.keys() != actual.keys()
+                    or not native.keys() <= actual.keys()):
+                raise ValueError(f"{name} lost a math label")
+        for key, labels in expected.items():
+            for (source, x, y, size), actual_mark in zip(labels, actual[key], strict=True):
+                font, a, b, pt = actual_mark
+                required = source if name == "returned.pdf" else native.get(key, font)
+                if font != required or max(abs(x-a), abs(y-b)) > 0.5 or abs(size-pt) > 0.1:
+                    raise ValueError(f"{name} {key}: {actual_mark} expected {required} at {(x, y, size)}")
+    print(f"classic Beamer math, serif={serif}: face, scripts and display placement OK")
+
+
+def test_small_fences(converter, root):
+    tex = r"""\documentclass[aspectratio=169,8pt]{beamer}
+\setbeamertemplate{navigation symbols}{}
+\begin{document}
+\begin{frame}{Fences}
+  \[ x_{(d)} + y_{[a]} = 0 \]
+\end{frame}
+\end{document}
+"""
+    _, draft = classic_draft(converter, root, tex, engine="pdflatex")
+
+    def fences(path, face):
+        with pymupdf.open(path) as doc:
+            pairs = [(ch["c"], span["font"], *ch["origin"], span["size"])
+                     for block in doc[0].get_text("rawdict")["blocks"]
+                     for line in block.get("lines", []) for span in line["spans"]
+                     for ch in span["chars"] if ch["c"] in "()[]"]
+        if [(char, font) for char, font, *_ in pairs] != [(char, face) for char in "()[]"]:
+            raise ValueError(f"wrong Beamer subscript operator family in {path}: {pairs}")
+        return [point for _, _, *point in pairs]
+
+    before = fences(root / "test.pdf", "CMSS8")
+    after = fences(draft / "main.pdf", "LMSans8-Regular")
+    if any(abs(a-b) > 0.15 for p, q in zip(before, after) for a, b in zip(p, q)):
+        raise ValueError(f"8pt Beamer subscript placement: {before} vs {after}")
+    print("8pt Beamer subscript parentheses and brackets OK")
 
 
 def glyphs(page):
@@ -721,6 +831,9 @@ if __name__ == "__main__":
     parser.add_argument("converter", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
+        for serif in (False, True):
+            test_stock_math(args.converter.resolve(), Path(scratch) / f"math-{serif}", serif)
+        test_small_fences(args.converter.resolve(), Path(scratch) / "small-fences")
         for options in ("11pt", "aspectratio=169,10pt", "12pt", "9pt", "8pt"):
             test_classic_sizes(args.converter.resolve(), Path(scratch) / options, options)
         test_figure_columns(args.converter.resolve(), Path(scratch) / "figures")

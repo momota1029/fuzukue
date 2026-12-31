@@ -5,6 +5,11 @@ pub(super) mod furniture;
 pub(super) mod native;
 mod typography;
 use super::{group, paper::Screen};
+
+pub(super) fn stock_sans_math(preamble: &str) -> bool {
+    typography::alphabet(preamble) == typography::Alphabet::Sans
+}
+
 // xeCJK also sees the first glyph through a change of weight or ink.
 // Do not swallow a space before Latin text, a formula or a blank line.
 pub(super) fn starts_japanese(mut s: &str) -> bool {

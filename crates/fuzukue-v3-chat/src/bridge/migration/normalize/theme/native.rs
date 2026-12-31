@@ -459,11 +459,16 @@ pub(in super::super) fn writer(
                 },
             );
         }
+        let mut fonts = Options::default();
         if let Some(japanese) = page.japanese {
-            let mut fonts = Options::default();
             fonts.add("japanese", string(japanese));
-            args.child("font", "slide_font", fonts);
         }
+        // Preserve the historical Yuami default for handwritten slides.
+        // Only stock TeX input opts in to Beamer's math replacement.
+        if page.sans_math {
+            fonts.add("math", string("sansmath"));
+        }
+        args.child("font", "slide_font", fonts);
     }
     args.0.push("manuscript::get()".into());
     let insert = args.call("beamer", true);

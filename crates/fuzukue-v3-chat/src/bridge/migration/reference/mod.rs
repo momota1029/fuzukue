@@ -63,8 +63,10 @@ use std::collections::BTreeMap;
 // math commas and Japanese dashes.
 // Version 31 accounts for \bmod spacing, AMS ties, scalable norms,
 // delimiter height and spacing, and optical margins on equation numbers.
+// Version 32 measures dotted AMS list labels and stock Beamer math,
+// including the skip below a display at the bottom of a frame.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 31;
+const LAYOUT_VERSION: u64 = 32;
 
 #[derive(Deserialize)]
 struct Layout {

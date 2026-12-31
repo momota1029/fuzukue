@@ -61,7 +61,7 @@ pub(super) enum Alphabet {
 
 // Beamer normally takes Latin variables from its sans face. In particular
 // professionalfonts leaves the math font alone even with \setsansfont.
-fn alphabet(mut source: &str) -> Alphabet {
+pub(super) fn alphabet(mut source: &str) -> Alphabet {
     use super::super::{command, opaque, option};
     let mut serif = false;
     let mut main = false;
