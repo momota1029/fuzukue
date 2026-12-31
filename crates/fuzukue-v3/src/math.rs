@@ -843,7 +843,10 @@ mod tests {
     fn dotted_variants_without_a_unicode_scalar_stay_whole() {
         let source = "my phi = '$phi.alt$\n...\n$ emptyset emptyset.alt phi.alt phi alpha. $";
         let out = lower(source);
-        assert_eq!(out.text, "my phi = '$ϕ$\n...\n$ ∅ emptyset.alt ϕ \\phi; α. $");
+        assert_eq!(
+            out.text,
+            "my phi = '$ϕ$\n...\n$ ∅ emptyset.alt ϕ \\phi; α. $"
+        );
         let start = source.find("emptyset.alt").unwrap();
         let lowered = out.text.find("emptyset.alt").unwrap();
         for offset in 0..="emptyset.alt".len() {
