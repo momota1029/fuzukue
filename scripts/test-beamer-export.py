@@ -593,7 +593,17 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
                     assert ref in output, ref
             else:
                 assert r"\setlength{\jot}{6pt}" in output
-    if (new not in tex or r"\yuAt{" not in tex or not tex.startswith(f"% !TeX program = {engine}\n")
+    if name == "links":
+        # A stock paragraph should survive editing as an ordinary frame.
+        # Verify the source as well as the clickable link and PDF ink below.
+        if (r"\yuAt{" in tex or r"\begin{frame}{References}" not in tex
+                or rf"Visit \href{{https://example.org}}{{{new}}}." not in tex):
+            raise ValueError("The stock link must remain editable in its sentence")
+        if r"\documentclass[aspectratio=43,11pt]{beamer}" not in tex or r"\geometry{" in tex:
+            raise ValueError("The default 4:3 deck must retain its Beamer aspect ratio")
+    elif r"\yuAt{" not in tex:
+        raise ValueError(f"{name}: missing positioned content")
+    if (new not in tex or not tex.startswith(f"% !TeX program = {engine}\n")
             or re.search(r"\\(?:input|include|read|write|catcode|openout|openin|immediate)\b", tex)):
         raise ValueError(f"{name}: unexpected export from synthetic slide")
     dest = folder / "output"
