@@ -231,7 +231,9 @@ impl Screen {
             }
         }
         page.classic &= matches!(page.size, 8..=12) && page.left + page.right < page.width - 45.;
-        page.sans_math = page.classic && !page.boadilla && super::theme::stock_sans_math(preamble);
+        // Boadilla with the frame-number footline also uses the stock
+        // Beamer math replacement unless the font theme overrides it.
+        page.sans_math = page.classic && super::theme::stock_sans_math(preamble);
         page
     }
     fn set_dimensions(&mut self, w: f64, h: f64) {
@@ -449,13 +451,18 @@ mod tests {
         assert!(read(""));
         assert!(read(r"\usetheme{default}%\usefonttheme{professionalfonts}"));
         assert!(read(r"\usefonttheme[stillsansserifmath]{serif}"));
+        let numbered = r"\usetheme{Boadilla}\setbeamertemplate{footline}[frame number]";
+        assert!(read(numbered));
+        assert!(!read(&format!(
+            r"{numbered}\usefonttheme[onlymath]{{serif}}"
+        )));
         for prefix in [
             r"\usefonttheme[onlymath]{serif}",
             r"\usefonttheme{professionalfonts}",
             r"\usepackage{amsmath,newtxmath}",
             r"\setmathfont{Latin Modern Math}",
             r"\usetheme{Madrid}",
-            r"\usetheme{Boadilla}\setbeamertemplate{footline}[frame number]",
+            r"\usetheme{Boadilla}",
         ] {
             assert!(!read(prefix), "{prefix}");
         }

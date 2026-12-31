@@ -2008,6 +2008,8 @@ preview.21 では、Beamer のスライドで行と列の配置を取得でき�
 元の `\usefonttheme[onlymath]{serif}` などで数式の書体を指定した場合、
 標準のサンセリフ指定は追加しません。既存の `classic = true` の原稿では、
 `math` を省くと従来どおりセリフの数式になります。
+`\usetheme{Boadilla}` と `\setbeamertemplate{footline}[frame number]` を
+組み合わせた場合は `theme = "Boadilla"` を保ち、同じ規則で数式書体を引き継ぎます。
 
 標準のスライドで数式だけをセリフに変えるには、移行した `.yu` の
 `font = slide_font(math = "sansmath"),` の行を削除して同期します。

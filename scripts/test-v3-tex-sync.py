@@ -2895,6 +2895,30 @@ def stock_slide_math(root):
     assert "Beamer" in request(ja, "error", yu.name, "sync")["error"]
     assert snapshot(ja) == before
 
+    # The numbered Boadilla layout uses the same stock math as default
+    # Beamer. Preserve the outer theme when changing just its math face.
+    numbered = root / "numbered"
+    numbered.mkdir()
+    tex, yu = numbered / "main.tex", numbered / "main.yu"
+    deck = original.replace(b"11pt", b"11pt,dvipdfmx").replace(
+        br"\usepackage{amsmath}", br"""\usetheme{Boadilla}
+\usecolortheme{seagull}
+\setbeamertemplate{footline}[frame number]
+\usepackage{amsmath}""")
+    tex.write_bytes(deck)
+    request(numbered, "applied", tex.name, "sync")
+    baseline = yu.read_bytes()
+    assert b'theme = "Boadilla"' in baseline
+    assert b'font = slide_font(japanese = "ptex", math = "sansmath")' in baseline
+    change(yu, ', math = "sansmath"', '')
+    request(numbered, "applied", yu.name, "sync")
+    assert tex.read_bytes() == deck.replace(br"\begin{document}", declaration + br"\begin{document}")
+    request(numbered, "clean", tex.name)
+    yu.write_bytes(baseline)
+    request(numbered, "applied", yu.name, "sync")
+    assert tex.read_bytes() == deck
+    request(numbered, "clean", tex.name)
+
 
 def switched_slides(root):
     root.mkdir()

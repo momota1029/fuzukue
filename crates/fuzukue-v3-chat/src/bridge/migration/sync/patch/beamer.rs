@@ -9,7 +9,10 @@ use super::{BTreeMap, Leaf, Patch};
 fn without_sans(head: &str) -> Option<String> {
     let (prefix, last) = head.rsplit_once("\n    font = slide_font(")?;
     let (_, settings) = prefix.rsplit_once("\nbeamer(\n")?;
-    if !settings.lines().any(|line| line == "    classic = true,") {
+    if !settings
+        .lines()
+        .any(|line| matches!(line, "    classic = true," | "    theme = \"Boadilla\","))
+    {
         return None;
     }
     let (args, end) = last.split_once("),\n    manuscript::get()")?;
