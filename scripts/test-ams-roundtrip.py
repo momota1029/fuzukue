@@ -88,8 +88,7 @@ def compare(original, path):
     return peak
 
 
-def compile_pdf(folder, source, env):
-    (folder / "main.tex").write_text(source, encoding="utf-8")
+def compile_pdf(folder, env):
     run(["pdflatex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
          "main.tex"], folder, env)
     return folder / "main.pdf"
@@ -99,23 +98,24 @@ def test(root, size, side, converter, server, env):
     work = root / f"ams-{size}-{side}"
     work.mkdir()
     fixture_text = fixture(size, side)
-    original = positions(compile_pdf(work, fixture_text, env))
     source = work / "main.tex"
+    source.write_text(fixture_text, encoding="utf-8")
+    original = positions(compile_pdf(work, env))
     run([converter, source, "--out", work / "out", "--pdf", "--no-reference"], work, env)
     if source.read_text(encoding="utf-8") != fixture_text:
         raise ValueError("converter modified the TeX file")
     native = compare(original, work / "out/main.pdf")
+    documents = root / "documents"
     with (
-        V3["server"](server, root / "documents", root / "state") as address,
+        V3["server"](server, documents, root / "state") as address,
         V3["client"](address) as api,
     ):
-        tex = ROUNDTRIP["export_case"](api, work.name + ".yu", work.name, work)
+        tex = ROUNDTRIP["export_case"](api, work.name + ".yu", work.name, work, documents)
     for token in (r"{amsart}", r"\begin{aligned}", r"\begin{multline}", r"\tag{K}"):
         if token not in tex:
             raise ValueError(f"missing {token!r} in {work.name}")
-    export = work / "export"
-    export.mkdir()
-    return native, compare(original, compile_pdf(export, tex, env))
+    # export_case has checked the archive against the standalone TeX.
+    return native, compare(original, compile_pdf(work / "export", env))
 
 
 def main():
