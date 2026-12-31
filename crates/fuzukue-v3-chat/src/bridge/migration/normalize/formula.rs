@@ -366,7 +366,7 @@ fn evaluation(input: &str) -> Option<(&str, &str)> {
 
 /// TeX's explicitly sized delimiters are independent atoms. In particular,
 /// an aligned equation may put the two sides in different rows or cells.
-fn fixed_fence<'a>(cmd: &str, input: &'a str) -> Option<(String, &'a str)> {
+fn fixed_fence<'a>(cmd: &str, input: &'a str, operand: bool) -> Option<(String, &'a str)> {
     // \mathrel may enclose an arbitrary formula. Consume the wrapper
     // only when its entire argument is a single sized vertical bar.
     let (cmd, input, wrapper) = if cmd == "mathrel" {
@@ -414,7 +414,12 @@ fn fixed_fence<'a>(cmd: &str, input: &'a str) -> Option<(String, &'a str)> {
         None if mark == "bar" && cmd.ends_with('m') => ("mid", tail),
         None => (mark, tail),
     };
-    Some((format!(" {size}({mark}) "), tail))
+    let gap = if operand && cmd == size && mark.ends_with(".l") {
+        "thin "
+    } else {
+        ""
+    };
+    Some((format!(" {gap}{size}({mark}) "), tail))
 }
 
 #[test]
@@ -424,16 +429,16 @@ fn fixed_mid_keeps_the_relation_class_and_the_rest_of_the_formula() {
             let suffix = format!("{mark} x");
             let wrapped = format!(r"{{ \{size}{mark} }} x");
             let expected = Some((format!(" {size}(mid) "), " x"));
-            assert_eq!(fixed_fence(&format!("{size}m"), &suffix), expected);
-            assert_eq!(fixed_fence("mathrel", &wrapped), expected);
+            assert_eq!(fixed_fence(&format!("{size}m"), &suffix, false), expected);
+            assert_eq!(fixed_fence("mathrel", &wrapped, false), expected);
             assert_eq!(
-                fixed_fence(size, &suffix),
+                fixed_fence(size, &suffix, false),
                 Some((format!(" {size}(bar) "), " x"))
             );
         }
     }
-    assert_eq!(fixed_fence("mathrel", r"{\Big|x}"), None);
-    assert_eq!(fixed_fence("mathrel", r"{\Big(}"), None);
+    assert_eq!(fixed_fence("mathrel", r"{\Big|x}", false), None);
+    assert_eq!(fixed_fence("mathrel", r"{\Big(}", false), None);
 }
 
 // The rows of a substack remain inside one mathematical atom. A line
@@ -954,6 +959,8 @@ impl Document {
             self.atom(r#" "" "#);
         }
         let loose = loose_fences(s);
+        let sized = s.contains(r"\big") || s.contains(r"\Big");
+        let mut operands = BTreeSet::new();
         let nested_norm = self.layout.js.is_some() && s.contains(r"\|\|");
         // The enclosing display owns the number, even when a label was
         // moved to its front or a tag follows the box. Keep aligned as a
@@ -1251,7 +1258,13 @@ impl Document {
             }
             // An explicitly sized delimiter is an independent atom. Its
             // partner may be on a different line of a multline or matrix.
-            if let Some((symbol, rest)) = fixed_fence(cmd, t) {
+            if sized {
+                let declared = self.operators.get(cmd).map(|(suffix, _)| suffix.as_str());
+                if let Some(at) = sized_operand(cmd, t, declared) {
+                    operands.insert(at);
+                }
+            }
+            if let Some((symbol, rest)) = fixed_fence(cmd, t, operands.remove(&t.len())) {
                 self.atom(&symbol);
                 s = rest;
                 continue;

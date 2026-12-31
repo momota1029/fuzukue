@@ -2224,6 +2224,29 @@ in both versions.
     }
 
     #[test]
+    fn sized_operator_arguments_keep_their_thin_space_across_scripts() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+$\min_l\big\{x\big\}$ and $\min_l\bigl\{x\bigr\}$.
+
+$\sum_{i=1}^n\Big[a_i\Big]$ and $\sin\big(x\big)$.
+
+$\max_j x\big(y\big)$ and $\operatorname*{arg\,min}_k\bigg\langle z\bigg\rangle$.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"limits("min")_l thin big(brace.l)"#,
+                r#"limits("min")_l big(brace.l)"#,
+                "^n thin Big(bracket.l)",
+                r#"op("sin") thin big(paren.l)"#,
+                "x big(paren.l)",
+                r#"limits("arg min")_k thin bigg(angle.l)"#,
+            ],
+        )
+    }
+
+    #[test]
     fn js_maps_and_fixed_mid_preserve_their_math_classes() -> Result<()> {
         let input = r"\documentclass[uplatex,dvipdfmx]{jsarticle}
 \usepackage{amsmath,amssymb}

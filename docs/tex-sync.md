@@ -399,6 +399,8 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `A\coloneqq X` | `$ A:=X $` |
 | `x\Bigm\vert y` または `x\mathrel{\Big\vert}y` | `$ x Big(mid) y $` |
 | `x\Big\vert y` | `$ x Big(bar) y $` |
+| `\min_l\big\{x\big\}` | `$ limits("min")_l thin big(brace.l) x big(brace.r) $` |
+| `\min_l\bigl\{x\bigr\}` | `$ limits("min")_l big(brace.l) x big(brace.r) $` |
 | `\operatorname*{ess\,sup}_m` | `$ limits("ess sup")_m $` |
 | `P\iff Q` | `$ P iff Q $` |
 | `P\implies Q`、`P\impliedby Q` | `$ P implies Q $`、`$ P impliedby Q $` |
@@ -417,6 +419,10 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 `hash` は定理の中でも立体の数式書体を使い、`"#"` は本文の書体を使います。
 `dots` は次の記号に応じて点の高さと空きを選びます。TeX に戻してから加算記号をコンマに直しても、`\dots` のままなので点の高さが変わります。
 以前の変換で `dots.h` や `"#"` になった箇所は、原本から再変換するか、対応する数式を編集してください。
+`\min_l\big\{` で演算子と括弧の間に入る 3mu の空きを `thin` で表します。
+独立した TeX を書き出すと `\min_{l} \, \bigl\{` になります。
+`\bigl` を指定した箇所や、既に `\,` を入れた箇所には空きを追加しません。
+
 `bmod` は二項演算子です。添字の中でも左右に 5mu ずつ空きます。
 以前 `\bmod` を変換して `quad upright(mod)quad` などになった場合は、原本を確認して該当箇所を `bmod` に直すか再変換してください。
 
@@ -1495,6 +1501,8 @@ preview.28 より後の開発版では、版 28 が欧文 `article` の余白と
 数式のコンマの字間、和文のダッシュの幅を反映します。
 版 31 は `bmod` の前後の空き、累乗や二項係数を囲む括弧の高さ、伸縮する括弧の
 字間、ノルムの添字、AMS 文書の改行禁止空白を反映します。
+和文では複数文字の添字、星付きの段落見出しの直後、`nomag*` の複数行の式、
+ページをまたぐ表の後、括弧を付けない式番号の後の位置も見直しています。
 `microtype` のはみ出しが有効なときは、式番号に自動で付く括弧の位置と幅も調整します。
 座標の版が古いか記録がないときは、前回と同じ参照 PDF がある場合に同期で再計測します。
 一度更新した後は、変更のない原稿を同期しても再計測しません。
