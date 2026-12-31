@@ -1215,6 +1215,61 @@ After both paths
         )
     }
     #[test]
+    fn beamer_ptex_joins_a_soft_endline_after_japanese_only() -> Result<()> {
+        let body = r"\begin{document}
+\begin{frame}{Sample}
+\begin{enumerate}
+  \item 項目で
+    normalized data と Latin
+    words
+  \item 結論で space
+  \item 別の
+    項目
+\end{enumerate}
+次の段落
+
+New paragraph
+\end{frame}
+\end{document}";
+        let joined = format!("\\documentclass[dvipdfmx]{{beamer}}\n{body}");
+        for tex in [&joined, &joined.replace('\n', "\r\n")] {
+            let doc = normalize::Document::parse(tex, false)?;
+            assert!(doc.text.contains("項目でnormalized data"), "{}", doc.text);
+            assert!(doc.text.contains("別の項目"));
+            assert!(doc.text.contains("結論で space"));
+            assert!(!doc.text.contains("Latinwords"));
+            assert!(!doc.text.contains("次の段落New"));
+        }
+        // A XeLaTeX export can reproduce Japanese font metrics without
+        // assigning pTeX's tokenization to an author's subsequent edits.
+        let xe = format!(
+            r"\documentclass{{beamer}}
+\usepackage{{xeCJK}}
+\setCJKsansfont[Scale=0.962216]{{HaranoAjiMincho-Regular.otf}}
+\xeCJKsetup{{CJKspace=true,CJKecglue=\hskip .25em\relax}}
+{body}"
+        );
+        let doc = normalize::Document::parse(&xe, false)?;
+        assert!(!doc.text.contains("項目でnormalized"));
+        assert!(!doc.text.contains("別の項目"));
+        Ok(())
+    }
+
+    #[test]
+    fn japanese_body_crlf_has_the_same_inline_join_as_lf() -> Result<()> {
+        for class in ["amsart", "jsarticle"] {
+            let tex = format!(
+                "\\documentclass[uplatex]{{{class}}}\r\n\\begin{{document}}\r\n\
+                 本文で\r\n  sample\r\n\r\n例で sample\r\n\\end{{document}}"
+            );
+            let doc = normalize::Document::parse(&tex, false)?;
+            assert!(doc.text.contains("本文でsample"), "{}", doc.text);
+            assert!(doc.text.contains("例で sample"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn beamer_reveal_steps_are_shared_and_reset_per_frame() -> Result<()> {
         let doc = normalize::Document::parse(
             r"\documentclass{beamer}

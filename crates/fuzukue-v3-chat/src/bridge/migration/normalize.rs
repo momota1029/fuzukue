@@ -2834,6 +2834,21 @@ impl Document {
                 // TeX consumes indentation at the start of each input line.
                 // Keep the line boundaries for the paragraph parser.
                 // Verbatim regions have already been read.
+                // Consume a CRLF pair together before CR is appended to
+                // the text and masks the preceding Japanese character.
+                if (c == '\n' || s.starts_with("\r\n"))
+                    && (self.layout.js.is_some() || self.layout.ams_ptex || self.layout.slides_ptex)
+                {
+                    if let Some(rest) = jsclasses::Japanese::joined_line(
+                        self.layout.js.as_ref(),
+                        &input[..input.len() - s.len()],
+                        &self.text,
+                        s,
+                    ) {
+                        s = rest;
+                        continue;
+                    }
+                }
                 if self.slides && c == '\n' {
                     s = s[1..].trim_start_matches([' ', '\t']);
                     // xeCJK's default false CJKspace swallows a soft
@@ -2846,17 +2861,6 @@ impl Document {
                         self.text.push('\n');
                     }
                     continue;
-                }
-                if c == '\n' && (self.layout.js.is_some() || self.layout.ams_ptex) {
-                    if let Some(rest) = jsclasses::Japanese::joined_line(
-                        self.layout.js.as_ref(),
-                        &input[..input.len() - s.len()],
-                        &self.text,
-                        s,
-                    ) {
-                        s = rest;
-                        continue;
-                    }
                 }
                 // TeX has no Markdown list prefix. Keep an ordinary dot
                 // or hyphen from turning the entire following text run

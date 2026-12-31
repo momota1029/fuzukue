@@ -20,6 +20,7 @@ pub(super) struct Layout {
     grid: Option<ArticleGrid>,
     pub(super) ams: Option<String>,
     pub(super) ams_ptex: bool,
+    pub(super) slides_ptex: bool,
     pub(super) document_equations: bool,
     pub(super) link_colors: Option<String>,
     pub(super) bookmarks: Option<String>,
@@ -560,6 +561,16 @@ impl Layout {
                 leading,
             });
         }
+        // The input engine determines how a physical line ends. XeLaTeX
+        // can emulate a pTeX font without adopting its input rules.
+        let slides_ptex = slides && {
+            let clean = super::strip_comments(preamble);
+            let options = clean
+                .split_once(r"\documentclass")
+                .and_then(|(_, rest)| option(rest))
+                .map_or("", |(keys, _)| keys);
+            ams::japanese(preamble, &clean, options, body).is_some()
+        };
         let (ams, article, ams_ptex) = if slides || js.is_some() {
             (None, None, false)
         } else if let Some((writer, dimensions, ptex)) = ams_writer(preamble, body) {
@@ -591,6 +602,7 @@ impl Layout {
         Self {
             ams,
             ams_ptex,
+            slides_ptex,
             link_colors: super::hyperref::colors(preamble),
             bookmarks: if slides {
                 None
