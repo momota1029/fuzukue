@@ -730,9 +730,11 @@ pub(super) fn transfer(
                 patches.extend(edits);
             }
         }
-        if let Some((text, edits)) = math_links::project(before, &remaining, files, leaves, map) {
-            remaining = std::borrow::Cow::Owned(text);
-            patches.extend(edits);
+        for project in [math_links::project, references::project] {
+            if let Some((text, edits)) = project(before, &remaining, files, leaves, map) {
+                remaining = std::borrow::Cow::Owned(text);
+                patches.extend(edits);
+            }
         }
         for project in [
             columns::project,

@@ -2962,6 +2962,60 @@ def stock_slide_math(root):
     request(numbered, "clean", tex.name)
 
 
+def slide_references(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass{beamer}
+\begin{document}
+\begin{frame}{From}
+\label{one}
+次は \ref{two}（\ref*{two}）、ページは \hyperref[two]{\pageref*{two}}（\pageref*{two}）。
+\pause
+Keep this line. % \pageref{one}
+\end{frame}
+\begin{frame}[label=two]{To}
+Back to \ref{one} on \pageref{one}.
+\end{frame}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    for a, b, i in [
+        (r"\label{one}", r'\slide_label("frm_one")', 0),
+        (r"\ref{two}", r"\ref:frm_two;", 0),
+        (r"\ref*{two}", r"\plain_ref:frm_two;", 0),
+        (r"\hyperref[two]{\pageref*{two}}", r"\page_ref:frm_two;", 0),
+        (r"\pageref*{two}", r"\page_number:frm_two;", 1),
+        (r"\pageref{one}", r"\page_ref:frm_one;", 1),
+    ]:
+        assert_command_pair(root, a, b, occurrence=i)
+    # Both occurrences of a wrapped key belong to a single link.
+    change(yu, r"\page_ref:frm_two;", r"\page_ref:frm_one;")
+    request(root, "applied", yu.name, "sync")
+    linked = original.replace(br"\hyperref[two]{\pageref*{two}}", br"\hyperref[one]{\pageref*{one}}")
+    assert tex.read_bytes() == linked
+    change(yu, r"\page_ref:frm_one;", r"\page_ref:frm_two;")
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == original
+    # Only the selected occurrence changes. Keep comments and CRLF.
+    change(tex, "Keep this line", "Edited line")
+    change(yu, r"\page_ref:frm_two;", r"\page_number:frm_two;")
+    change(yu, r"\plain_ref:frm_two;", r"\ref:frm_two;")
+    change(yu, r"\page_ref:frm_one;", r"\page_number:frm_one;")
+    request(root, "applied", yu.name, "sync")
+    edited = original.replace(b"Keep this line", b"Edited line").replace(
+        br"\hyperref[two]{\pageref*{two}}", br"\pageref*{two}").replace(
+        br"\ref*{two}", br"\ref{two}").replace(br"on \pageref{one}", br"on \pageref*{one}")
+    assert tex.read_bytes() == edited, tex.read_bytes()
+    assert "Edited line" in yu.read_text(encoding="utf-8")
+    change(yu, r"\page_number:frm_two;", r"\page_ref:frm_two;")
+    change(yu, r"\ref:frm_two;", r"\plain_ref:frm_two;")
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == edited.replace(br"\pageref*{two}", br"\hyperref[two]{\pageref*{two}}", 1).replace(
+        br"\ref{two}", br"\ref*{two}", 1)
+    request(root, "clean", tex.name)
+
+
 def switched_slides(root):
     root.mkdir()
     main = rb"""\documentclass{beamer}
@@ -5165,6 +5219,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, japanese_dashes, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, stock_slide_math, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, proof_titles, implication_arrows, ellipses_and_counts, binary_modulus, sized_operator_gaps, norm_delimiters, middle_delimiters, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, japanese_dashes, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, stock_slide_math, slide_references, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, upright_words, proof_titles, implication_arrows, ellipses_and_counts, binary_modulus, sized_operator_gaps, norm_delimiters, middle_delimiters, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

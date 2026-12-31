@@ -1,21 +1,75 @@
 //! Select the whole reference in both editors, even if the two command
-//! names and delimiters differ. This is for navigation only. A label found
-//! elsewhere in the document is not evidence for this particular occurrence.
-use super::super::super::{normalize::math_link_targets, syntax::group};
+//! names and delimiters differ. A label found elsewhere in the document
+//! is not evidence for this particular occurrence.
+use super::super::super::{
+    normalize::math_link_targets,
+    syntax::{command, group, option},
+};
 use super::{math_links, BTreeMap, Leaf, Token};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod slides;
+pub(super) use slides::project;
+
 struct Call<'a> {
     label: &'a str,
+    outer: Option<&'a str>,
     end: &'a str,
     // The prefix ends just before the normalized label.
     prefixes: &'static [&'static str],
     caption: Option<&'a str>,
 }
 
+fn targets(report: &Value) -> BTreeMap<&str, Option<(&str, &str)>> {
+    // The math index covers equations inside a frame. A prose reference
+    // can also name the frame itself, with a different counter.
+    let mut labels = math_link_targets(report);
+    for item in report["items"].as_array().into_iter().flatten() {
+        if item["kind"] != "frame" {
+            continue;
+        }
+        if let Some(label) = item["label"].as_str() {
+            let name = item["target"].as_str().filter(|s| {
+                !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            });
+            labels
+                .entry(label)
+                .and_modify(|v| *v = None)
+                .or_insert(name.map(|n| (n, "frame")));
+        }
+    }
+    labels
+}
+
+// A page link exported by Beamer contains the same key twice. Only
+// collapse a single number with its own destination, never a caption.
+fn linked_number(tail: &str) -> Option<Call<'_>> {
+    let (key, tail) = option(tail)?;
+    let (body, end) = group(tail)?;
+    let (cmd, args) = command(body.trim())?;
+    let prefixes: &'static [&'static str] = match cmd {
+        "pageref" => &[r"\page_ref:"],
+        "ref" => &[r"\ref:", r"\number_ref:"],
+        _ => return None,
+    };
+    let (label, rest) = group(args.strip_prefix('*')?)?;
+    (label == key && rest.is_empty()).then_some(Call {
+        label,
+        outer: Some(key),
+        end,
+        prefixes,
+        caption: None,
+    })
+}
+
 fn call<'a>(name: &str, tail: &'a str, forms: &BTreeSet<(&str, bool)>) -> Option<Call<'a>> {
     let tail = tail.trim_start();
+    if name == "hyperref" {
+        if let Some(link) = linked_number(tail) {
+            return Some(link);
+        }
+    }
     let star = tail.starts_with('*');
     let prefixes: &'static [&'static str] = match name {
         "eqref" if !star => &[r#"\eqnum(""#, r"\paren_ref:"],
@@ -35,7 +89,7 @@ fn call<'a>(name: &str, tail: &'a str, forms: &BTreeSet<(&str, bool)>) -> Option
         ],
         "pageref" if star => &[r"\page_number:", r"\pageref:"],
         "pageref" => &[r"\pageref:", r"\page_ref:"],
-        "label" => &[r#"\label(""#],
+        "label" => &[r#"\label(""#, r#"\slide_label(""#],
         _ => {
             let prefixes: &'static [&'static str] = match (
                 forms.contains(&(name, false)),
@@ -48,6 +102,7 @@ fn call<'a>(name: &str, tail: &'a str, forms: &BTreeSet<(&str, bool)>) -> Option
             let (label, caption, end) = math_links::arguments(name, tail)?;
             return Some(Call {
                 label,
+                outer: None,
                 end,
                 prefixes,
                 caption: Some(caption),
@@ -57,6 +112,7 @@ fn call<'a>(name: &str, tail: &'a str, forms: &BTreeSet<(&str, bool)>) -> Option
     let (label, end) = group(tail.strip_prefix('*').unwrap_or(tail))?;
     Some(Call {
         label,
+        outer: None,
         end,
         prefixes,
         caption: None,
@@ -101,7 +157,7 @@ pub(super) fn anchors(
     mut record: impl FnMut(usize, [usize; 4]),
 ) {
     let (input, output) = tokens;
-    let labels = math_link_targets(report);
+    let labels = targets(report);
     if labels.is_empty() {
         return;
     }
@@ -130,24 +186,38 @@ pub(super) fn anchors(
         let Some(Some((name, _))) = labels.get(primary) else {
             continue;
         };
-        let left = found.label.as_ptr().addr() - source.as_ptr().addr();
-        let right = left + found.label.len();
+        let range = |s: &str| {
+            let start = s.as_ptr().addr() - source.as_ptr().addr();
+            start..start + s.len()
+        };
+        let inner = range(found.label);
+        let outer = found.outer.map(range);
         let end = found.end.as_ptr().addr() - source.as_ptr().addr();
         // A literal token in this same key must already correspond to
         // a literal token inside the expected destination's key.
+        // Either copy may be the aligned one. If they point at two
+        // different references, neither is an unambiguous selection.
+        let mut hit = None;
         let first = pairs.partition_point(|&(a, _)| a <= i);
         for &(a, at) in &pairs[first..] {
             let other = input[a];
-            if other.leaf != token.leaf || other.offset >= right {
+            if other.leaf != token.leaf || other.offset >= inner.end {
                 break;
             }
-            if other.offset < left {
+            if !inner.contains(&other.offset)
+                && !outer.as_ref().is_some_and(|r| r.contains(&other.offset))
+            {
                 continue;
             }
-            if let Some((start, stop)) = found.destination(draft, output[at].offset, name) {
-                record(token.leaf, [token.offset, end, start, stop]);
-                break;
+            if let Some(span) = found.destination(draft, output[at].offset, name) {
+                if hit.replace(span).is_some_and(|old| old != span) {
+                    hit = None;
+                    break;
+                }
             }
+        }
+        if let Some((start, stop)) = hit {
+            record(token.leaf, [token.offset, end, start, stop]);
         }
     }
 }
