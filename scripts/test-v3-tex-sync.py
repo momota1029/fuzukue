@@ -3446,6 +3446,8 @@ def japanese_citation(root):
 \section{補題}
 文献 \cite[Lemma~4.4]{sample} に従う。 % 版を保持
 また \cite[定義~3$\frac12$.1]{sample} を参照。
+節は \cite[\S6 (i)--(iv)]{sample} と \cite[\S3$\frac12$.3, \textsection{}4]{sample}。
+全角は \cite[§7]{sample}。
 \bibliographystyle{plain}
 \bibliography{refs}
 \end{document}
@@ -3458,15 +3460,20 @@ def japanese_citation(root):
     text = yu.read_text(encoding="utf-8")
     assert '\\bib_at("sample", "Lemma\u00a04.4")' in text, text
     assert '\\bib_note("sample")[定義\u00a03$ frac(1,2) $.1]' in text, text
+    assert r'\bib_note("sample")[\section_sign;6 (i)–(iv)]' in text, text
+    assert r'\bib_note("sample")[\section_sign;3$ frac(1,2) $.3, \section_sign;4]' in text, text
+    assert r'\bib_at("sample", "§7")' in text, text
     change(yu, "4.4", "4.5")
+    change(yu, r"\section_sign;6", r"\section_sign;8")
     request(root, "applied", yu.name, "sync")
-    edited = original.replace(b"4.4", b"4.5")
+    edited = original.replace(b"4.4", b"4.5").replace(br"\S6", br"\S8")
     assert tex.read_bytes() == edited
     request(root, "clean", yu.name, "sync")
     revised = edited.replace(br"\frac12", br"\frac13")
     tex.write_bytes(revised)
     request(root, "applied", tex.name, "sync")
-    assert yu.read_text(encoding="utf-8") == text.replace("4.4", "4.5").replace("frac(1,2)", "frac(1,3)")
+    expected = text.replace("4.4", "4.5").replace("frac(1,2)", "frac(1,3)")
+    assert yu.read_text(encoding="utf-8") == expected.replace(r"\section_sign;6", r"\section_sign;8")
     assert tex.read_bytes() == revised and bib.read_bytes() == book
     request(root, "clean", tex.name, "sync")
 

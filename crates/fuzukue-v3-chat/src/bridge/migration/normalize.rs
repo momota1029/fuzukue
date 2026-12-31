@@ -311,7 +311,7 @@ fn text_ligature(s: &str) -> Option<(char, usize)> {
 
 // Treat only whole control words as locator text. Keep unknown
 // commands and math delimiters for the regular citation reader.
-fn citation_locator(mut s: &str) -> String {
+fn citation_locator(mut s: &str, single: bool) -> String {
     let mut out = String::with_capacity(s.len());
     while let Some(i) = s.find(['\\', '$']) {
         out.push_str(&s[..i]);
@@ -336,7 +336,9 @@ fn citation_locator(mut s: &str) -> String {
             }
         }
         let c = match cmd {
-            "S" => '§',
+            // The single-key reader can keep \S as a typed span in
+            // bib_note, including when the locator also contains math.
+            "S" | "textsection" if !single => '§',
             "P" => '¶',
             "textonehalf" => '½',
             "textonequarter" => '¼',
@@ -361,11 +363,18 @@ fn citation_locator(mut s: &str) -> String {
 #[test]
 fn citation_controls_stop_at_word_boundaries_and_leave_math_alone() {
     assert_eq!(
-        citation_locator(r"\S{}2, \P 3, Thm.~5.1\textup{(i)}\textendash\textonehalf"),
+        citation_locator(
+            r"\S{}2, \P 3, Thm.~5.1\textup{(i)}\textendash\textonehalf",
+            false
+        ),
         "§2, ¶3, Thm.~5.1(i)–½"
     );
+    assert_eq!(
+        citation_locator(r"\S{}2, \textsection 3$\frac12$ and §4", true),
+        r"\S{}2, \textsection 3$\frac12$ and §4"
+    );
     let unknown = r"\Section{X} $\S$ \(\P\) \textup{[x]}";
-    assert_eq!(citation_locator(unknown), unknown);
+    assert_eq!(citation_locator(unknown, true), unknown);
 }
 
 struct Declaration<'a> {

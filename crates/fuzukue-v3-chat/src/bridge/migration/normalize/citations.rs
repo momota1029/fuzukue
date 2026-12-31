@@ -202,7 +202,8 @@ impl Document {
                 .any(|cmd| loc.contains(cmd))
         });
         if let Some(loc) = locator.filter(|_| rich.is_none()) {
-            self.text.push_str(&format!("[{}]", citation_locator(loc)));
+            let note = citation_locator(loc, !key.contains(','));
+            self.text.push_str(&format!("[{note}]"));
         }
         let keys = key
             .split(',')
