@@ -71,10 +71,66 @@ fn paper(ratio: &str) -> Option<(f64, f64)> {
     })
 }
 
+// A structured XeTeX export carries the Japanese family in the sans
+// declaration. Older pTeX exports also have explicit inter-script glue.
+// Neither a package name alone nor a command inside a definition suffices.
+fn xe_face(preamble: &str) -> Option<&'static str> {
+    let mut loaded = false;
+    let mut face = None;
+    let mut ptex = false;
+    for (_, name, tail) in super::document_commands(preamble) {
+        match name {
+            "usepackage" | "RequirePackage" => {
+                let packages = group(super::skip_option(tail))?.0;
+                loaded |= packages.split(',').any(|s| s.trim() == "xeCJK");
+            }
+            "setCJKsansfont" if loaded => {
+                let (args, tail) = option(tail)?;
+                let (font, rest) = group(tail)?;
+                if rest.trim_start().starts_with('[') {
+                    return None;
+                }
+                let mut scale = false;
+                for attr in args.split(',') {
+                    let (key, value) = attr.split_once('=')?;
+                    match (key.trim(), value.trim()) {
+                        ("Scale", "0.962216") => scale = true,
+                        ("BoldFont", "HaranoAjiGothic-Medium" | "HaranoAjiGothic-Medium.otf") => {}
+                        _ => return None,
+                    }
+                }
+                if !scale {
+                    return None;
+                }
+                face = match font.trim() {
+                    "HaranoAjiMincho-Regular" | "HaranoAjiMincho-Regular.otf" => Some("mincho"),
+                    "HaranoAjiGothic-Medium" | "HaranoAjiGothic-Medium.otf" => Some("medium"),
+                    _ => None,
+                };
+            }
+            "xeCJKsetup" if loaded => {
+                let settings = group(tail)?.0;
+                ptex = settings.split_whitespace().collect::<String>()
+                    == r"CJKspace=true,CJKecglue=\hskip.25em\relax";
+            }
+            _ => {}
+        }
+    }
+    match face {
+        Some("mincho") if ptex => Some("ptex"),
+        _ => face,
+    }
+}
+
 // LuaTeX-ja chooses the main Japanese family independently of
 // Beamer's Latin sans family. A single specified face stays medium
 // when the surrounding Latin text changes to bold.
 fn japanese_face(preamble: &str) -> Option<&'static str> {
+    if preamble.contains("xeCJK") && preamble.contains(r"\setCJKsansfont") {
+        if let Some(face) = xe_face(preamble) {
+            return Some(face);
+        }
+    }
     // pLaTeX/upLaTeX do not switch the Japanese family when Beamer
     // selects sans-serif Latin. A bold run still selects Gothic.
     if preamble.contains("dvipdfmx")
@@ -288,11 +344,12 @@ impl Screen {
     }
     /// The infolines outer theme sets both margins to one class em.
     pub(super) fn em(self) -> f64 {
+        let optical = matches!(self.japanese, None | Some("ptex"));
         (match self.size {
-            8 => 8.50012,
-            9 => 9.24994,
+            8 if optical => 8.50012,
+            9 if optical => 9.24994,
             11 => 10.95,
-            12 => 11.74988,
+            12 if optical => 11.74988,
             other => other as f64,
         }) * 72.
             / 72.27
@@ -471,6 +528,40 @@ mod tests {
         let ja = Screen::read(r"\documentclass[dvipdfmx]{beamer}");
         assert_eq!(ja.japanese, Some("ptex"));
         assert!(ja.sans_math);
+    }
+
+    #[test]
+    fn numbered_decks_keep_their_font_and_margin_on_reimport() {
+        let setup = r"\documentclass[8pt]{beamer}
+\usetheme{Boadilla}
+\setbeamertemplate{footline}[frame number]
+\usepackage{xeCJK}
+\setCJKsansfont[Scale=0.962216,BoldFont=HaranoAjiGothic-Medium.otf]{HaranoAjiMincho-Regular.otf}";
+        let legacy = r"\xeCJKsetup{CJKspace=true,CJKecglue=\hskip .25em\relax}";
+        let screen = |extra: &str| Screen::read(&format!("{setup}\n{extra}"));
+        let mincho = screen("");
+        assert_eq!(mincho.japanese, Some("mincho"));
+        assert!((mincho.left - 8. * 72. / 72.27).abs() < 1e-5);
+        let old = screen(legacy);
+        assert_eq!(old.japanese, Some("ptex"));
+        assert!((old.left - 8.50012 * 72. / 72.27).abs() < 1e-5);
+        assert_eq!(screen(&format!("% {legacy}")).japanese, Some("mincho"));
+        assert_eq!(
+            screen(&format!(r"\newcommand{{\demo}}{{{legacy}}}")).japanese,
+            Some("mincho")
+        );
+        assert_eq!(screen(r"\setCJKsansfont{AnotherFont}").japanese, None);
+        assert_eq!(
+            Screen::read(&setup.replace("HaranoAjiMincho-Regular", "HaranoAjiGothic-Medium"))
+                .japanese,
+            Some("medium")
+        );
+        assert_eq!(
+            Screen::read(&setup.replace("0.962216", "1.0")).japanese,
+            None
+        );
+        let explicit = screen(r"\setbeamersize{text margin left=15bp}");
+        assert!((explicit.left - 15.).abs() < 1e-5);
     }
 
     #[test]
