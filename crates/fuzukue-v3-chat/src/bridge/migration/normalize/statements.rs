@@ -458,8 +458,17 @@ impl Statements {
                         .filter(|block| block.ends_with('}'))
                         .map(|block| start + block.len())
                     {
+                        // The continued block already has paragraph spacing.
+                        // Remove the closing line with its own newline, without
+                        // overlapping the replacement of the opening command.
+                        let body_start = old.len() - rest.len();
+                        let close = if end - 1 > body_start && old[..end].ends_with("\n}") {
+                            end - 2
+                        } else {
+                            end - 1
+                        };
                         changes.push(Change {
-                            start: end - 1,
+                            start: close,
                             end,
                             insert: String::new(),
                         });
@@ -726,6 +735,16 @@ impl Document {
         }
     }
 
+    // In amsthm, entering horizontal mode consumes the pending heading.
+    // Keep this distinction only at a heading followed by a list.
+    pub(super) fn heading_body<'a>(&mut self, body: &'a str) -> &'a str {
+        if let Some(list) = separated_list(body) {
+            self.emit(r"\heading_break()");
+            return list;
+        }
+        body
+    }
+
     // amsthm opens a trivlist. Its heading and the QED box both belong
     // to the running text, including when a proof starts on a new line.
     pub(super) fn js_proof(&mut self, body: &str, depth: usize, manual: bool) -> Result<()> {
@@ -784,6 +803,7 @@ impl Document {
             list.write(self, depth, 1)?;
             self.render(rest.trim(), depth + 1)?;
         } else {
+            let body = self.heading_body(body);
             self.render(body, depth + 1)?;
         }
         self.paragraph();
@@ -943,6 +963,7 @@ impl Document {
             self.paragraph();
             return Ok(Some(after));
         }
+        let body = self.heading_body(body);
         let cut = statement_end(body, &self.statements);
         self.render(&body[..cut], depth + 1)?;
         self.text.push_str(r"\end{theorem}");
@@ -1000,6 +1021,24 @@ fn theorem_switches_reject_unpaired_or_visible_assignments() {
     }
 }
 
+fn separated_list(body: &str) -> Option<&str> {
+    fn skip(mut s: &str) -> Option<&str> {
+        while s.trim_start().starts_with('%') {
+            s = super::opaque(s.trim_start())?;
+        }
+        Some(s.trim_start())
+    }
+    let ("leavevmode", tail) = super::command(skip(body)?)? else {
+        return None;
+    };
+    let list = skip(tail)?;
+    let ("begin", tail) = super::command(list)? else {
+        return None;
+    };
+    let (kind, _) = group(tail)?;
+    matches!(kind, "enumerate" | "itemize" | "description").then_some(list)
+}
+
 // Close the heading only at a complete block boundary. In particular,
 // \begin{aligned} inside \[ ... \] must never split its enclosing formula.
 fn statement_end(body: &str, declarations: &Statements) -> usize {
@@ -1050,7 +1089,12 @@ fn statement_end(body: &str, declarations: &Statements) -> usize {
                         declarations.has(kind)
                             || matches!(
                                 kind,
-                                "proof" | "enumerate" | "itemize" | "tabular" | "longtable"
+                                "proof"
+                                    | "enumerate"
+                                    | "itemize"
+                                    | "description"
+                                    | "tabular"
+                                    | "longtable"
                             )
                     })
             {

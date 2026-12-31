@@ -2785,6 +2785,52 @@ Use \colorbox{warm}{$\partial_t u$} and \textcolor[RGB]{0,0,255}{$a\parallel b$}
     }
 
     #[test]
+    fn leavevmode_separates_only_a_heading_and_its_leading_list() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsthm,enumitem}
+\newtheorem{lemma}{Lemma}
+\begin{document}
+\begin{lemma}[Bound $\mu$]\label{lem:a}\leavevmode% keep the title
+\begin{enumerate}\item[(a)] First case.\item[(b)] Second case.\end{enumerate}
+\end{lemma}
+\begin{proof}\leavevmode
+\begin{itemize}\item One.\item Two.\end{itemize}
+\end{proof}
+\begin{lemma}\leavevmode\label{lem:b}
+\begin{enumerate}\item Another.\end{enumerate}
+\end{lemma}
+\begin{lemma}\begin{enumerate}\item Same line.\end{enumerate}\end{lemma}
+\begin{proof}\leavevmode Plain.\end{proof}
+\leavevmode\begin{enumerate}\item Outside.\end{enumerate}
+See \ref{lem:a} and \ref{lem:b}.
+\end{document}";
+        for text in [input.to_owned(), input.replace("jsarticle", "amsart")] {
+            let doc = normalize::Document::parse(&text, false)?;
+            assert_eq!(
+                doc.markers
+                    .iter()
+                    .filter(|s| *s == r"\heading_break()")
+                    .count(),
+                3,
+                "{:?}",
+                doc.markers
+            );
+            verify_layout_fixture(
+                &text,
+                &[
+                    r#"\lemma(ref="lem_a"):"#,
+                    r"\theorem_note[Bound $ mu $]",
+                    "\\heading_break()\n\n    \\enumerate:",
+                    "\\proof:\n    \\heading_break()\n\n    \\itemize:",
+                    r#"\lemma(ref="lem_b"):"#,
+                    r"See \number_ref:lem_a; and \number_ref:lem_b;",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn proof_trailing_paragraph_is_distinct_from_a_single_line_break() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{jsarticle}

@@ -621,6 +621,7 @@ impl Document {
             let standalone = [
                 r"\flow(",
                 r"\qed_here(",
+                r"\heading_break(",
                 r"\runin(",
                 r"\noindent(",
                 r"\need_lines(",

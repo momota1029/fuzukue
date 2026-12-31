@@ -3766,7 +3766,8 @@ impl Document {
                                 self.emit(r"\proof{");
                                 body
                             };
-                            self.render(body.trim(), depth + 1)?;
+                            let body = self.heading_body(body.trim());
+                            self.render(body, depth + 1)?;
                             self.paragraph();
                             self.emit("}");
                             self.paragraph();
