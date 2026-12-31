@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/1cb8efbc9528eaf8a78c6337185a12d6071ff673) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/896d4d335e017c329819fc1d0911dfdd1d0ed494) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex

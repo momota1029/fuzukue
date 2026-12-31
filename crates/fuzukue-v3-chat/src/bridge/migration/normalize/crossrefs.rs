@@ -523,7 +523,7 @@ impl Document {
         if bind && !external {
             let destination = if cmd == "hyperlink" {
                 Destination::Point
-            } else if !self.slides && same_number(body, raw) {
+            } else if same_number(body, raw) {
                 Destination::LinkedNumber
             } else {
                 Destination::Label
@@ -695,6 +695,15 @@ impl Document {
             if self.crossrefs.page_anchors.contains(&key) {
                 self.markers[open] = format!(r#"\jump("{key}")["#);
                 self.markers[close] = "]".into();
+            } else if self.slides && matches!(destination, Destination::LinkedNumber) {
+                // The slide importer already chose the linked command.
+                // Removing the star restores that link even for an equation,
+                // which is recorded within a frame, not in the frame index.
+                for marker in &mut self.markers[open + 1..close] {
+                    if matches!(marker.as_str(), r"\plain_ref" | r"\page_number") {
+                        marker.clear();
+                    }
+                }
             } else if let Some(target) = targets
                 .get(label)
                 .copied()
@@ -1028,6 +1037,7 @@ mod tests {
             r"\textsf{(\ref*{x})}",
             r"(\emph{\eqref{x}})",
             r"\pageref{x}",
+            r"\pageref*{x}",
         ] {
             assert!(same_number(body, "x"), "{body}");
         }

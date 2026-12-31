@@ -1694,6 +1694,36 @@ See \eqref{eq:item}.
     }
 
     #[test]
+    fn slide_links_keep_starred_numbers_plain_unless_the_same_target_wraps_them() -> Result<()> {
+        verify_layout_pages(
+            r"\documentclass{beamer}
+\begin{document}
+\begin{frame}{From}
+Next \ref{ex:result} on \hyperref[ex:result]{\pageref*{ex:result}}.
+\pause
+Plain \ref*{ex:result} on \pageref*{ex:result}.
+\end{frame}
+\begin{frame}[label=ex:result]{Result}
+Linked \hyperref[ex:result]{\ref*{ex:result}}.
+See \hyperref[ex:result]{the result}.
+\begin{equation}\label{eq:value}a=1\end{equation}
+Equation \ref*{eq:value} on \pageref*{eq:value}.
+Live \hyperref[eq:value]{\pageref*{eq:value}}.
+\end{frame}
+\end{document}",
+            &[
+                r"Next \ref:ex_result; on \page_ref:ex_result;.",
+                r"Plain \plain_ref:ex_result; on \page_number:ex_result;.",
+                r"Linked \ref:ex_result;.",
+                r#"See \slide_link("ex_result")[the result]."#,
+                r"Equation \plain_ref:eq_value; on \page_number:eq_value;.",
+                r"Live \page_ref:eq_value;.",
+            ],
+            3,
+        )
+    }
+
+    #[test]
     fn slide_links_keep_distinct_frame_names_and_do_not_guess_later_stages() -> Result<()> {
         let input = r"\documentclass{beamer}
 \begin{document}

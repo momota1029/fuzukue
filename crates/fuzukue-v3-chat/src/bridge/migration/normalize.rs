@@ -1944,7 +1944,7 @@ impl Document {
         }
         // The importer assigns reference names after macro expansion.
         // Mark page links until the target has been resolved.
-        if let Some(marker) = page_marker.filter(|_| !self.slides) {
+        if let Some(marker) = page_marker.filter(|m| !self.slides || *m == r"\page_number") {
             self.emit(marker);
         }
         let key = self.crossrefs.aliases.get(key).map_or(key, String::as_str);
@@ -6236,12 +6236,14 @@ impl Document {
                         s = tail;
                         continue;
                     }
-                    if !self.slides && t.starts_with('*') && cmd == "pageref" {
+                    if t.starts_with('*') && cmd == "pageref" {
                         self.reference_marker(key, Some(r"\page_number"));
                         s = tail;
                         continue;
                     }
-                    if !self.slides && matches!(cmd, "ref" | "eqref") {
+                    if (!self.slides && matches!(cmd, "ref" | "eqref"))
+                        || (cmd == "ref" && t.starts_with('*'))
+                    {
                         self.emit(if cmd == "eqref" {
                             r"\paren_ref"
                         } else if t.starts_with('*') {

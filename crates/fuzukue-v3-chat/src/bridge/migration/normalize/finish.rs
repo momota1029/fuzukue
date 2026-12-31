@@ -595,10 +595,21 @@ impl Document {
                     });
                     continue;
                 }
-                let resolved = !in_literal && rest.starts_with(r"\ref:");
+                // Beamer identifies page and equation numbers itself.
+                // For starred commands, replace the resolved command only,
+                // keeping its target and the distinction from linked numbers.
+                let command = match insert.as_str() {
+                    r"\page_number" if rest.starts_with(r"\page_ref:") => r"\page_ref",
+                    r"\plain_ref" if rest.starts_with(r"\number_ref:") => r"\number_ref",
+                    _ => r"\ref",
+                };
+                let resolved = !in_literal
+                    && rest
+                        .strip_prefix(command)
+                        .is_some_and(|s| s.starts_with(':'));
                 changes.push(Change {
                     start: at,
-                    end: old.len() - rest.len() + if resolved { r"\ref".len() } else { 0 },
+                    end: old.len() - rest.len() + if resolved { command.len() } else { 0 },
                     insert: if resolved {
                         if insert == r"\pageref" {
                             page_command.into()

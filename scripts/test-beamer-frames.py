@@ -480,6 +480,35 @@ def columns(root, api, converter):
     print("mixed-width columns and physical TikZ figures OK")
 
 
+def frame_references(root, api, converter):
+    name = "frame-references"
+    folder, main = import_tex(root, api, converter, name, r"""\documentclass{beamer}
+\begin{document}
+\begin{frame}{First}
+Next \ref{end} on \pageref{end}.
+Plain \ref*{end} on \pageref*{end}.
+\pause
+More text.
+\end{frame}
+\begin{frame}[label=end]{Last}
+Done.
+\end{frame}
+\end{document}
+""")
+    check(name, main.count(r"\pause()") == 1, main)
+    for label, draft, target in [("paused", main, 3), ("joined", main.replace(r"\pause()", ""), 2)]:
+        tex, native, printed = export(folder, api, draft, label)
+        check(name, tex.count(r"\hyperref[") == 1 and tex.count(r"\pageref*{") == 2, tex)
+        for words, links in (native, printed):
+            check(name, len(words) == target, words)
+            # Each overlay has two live numbers and two deliberately unlinked ones.
+            for line, destinations in zip(words[:-1], links[:-1], strict=True):
+                expected = f"Next 2 on {target}. Plain 2 on {target}."
+                check(name, expected in line, (label, line))
+                check(name, destinations == [target - 1, target - 1], (label, destinations))
+    print("Beamer: frame numbers, page links and starred numbers follow pause edits in both PDFs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("converter", type=Path)
@@ -490,6 +519,7 @@ def main():
         docs = root / "docs"
         docs.mkdir()
         with v3["server"](args.server.resolve(), docs, root / "state") as addr, v3["client"](addr) as api:
+            frame_references(root, api, args.converter.resolve())
             highlights(root, api, args.converter.resolve())
             cover(root, api, args.converter.resolve())
             explicit(root, api, args.converter.resolve())

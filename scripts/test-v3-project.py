@@ -961,8 +961,16 @@ def check_frame_links(api, root):
     labels = re.findall(r"\\label\{(one|two)\}", latex)
     assert labels == ["one", "two"], labels
     assert re.findall(r"\\ref\{(one|two)\}", latex) == labels[::-1]
+    # A formatted title belongs to the heading, not the number in the prose.
+    assert r"次のフレームは \ref{two}" in latex and r"前は \ref{one}" in latex, latex
     # One link around the page number, targeting the same frame as the number.
     assert re.findall(r"\\hyperref\[(one|two)\]\{\\pageref\*\{\1\}\}", latex) == labels[::-1]
+    returned = root / "frames-returned.tex"
+    returned.write_text(latex, encoding="utf8")
+    again = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path=returned.name)
+    for draft in (source, again["source"]):
+        assert r"\slide_link(" not in draft and draft.count(r"\page_ref:") == 2, draft
+    assert not again["map"].get("unresolved_references")
     assert entry.read_bytes() == original.encode()
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,
