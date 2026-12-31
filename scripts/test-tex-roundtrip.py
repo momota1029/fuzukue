@@ -97,8 +97,6 @@ def export_case(api, file, name, directory, documents):
                              r"\label{eq:a}", r"\label{eq:b}", r"\end{subequations}",
                              r"\eqref{eq:b}", r"\eqref{eq:pair}", r"\ref*{eq:a}"],
         "table-literals": [r"\subsection*{\texttt{notes/short-table.tex}}", r"{\small \texttt{sec:long-result-id}}"],
-        "manual-refs-left": [r"\begin{thebibliography}{10}", r"\raggedright", r"\bibitem{j}"],
-        "manual-refs-jsbook": [r"\begin{thebibliography}{10}", r"\cite{a}", r"\cite{j}"],
         "math-styles": [r"\scriptstyle", r"\scriptscriptstyle"],
         "math-accents": [r"\partial_{b}^{j} h = \partial_{b}^{j} h",
                          r"\check{V}", r"\dot{p}", r"\ddot{x}", r"\dddot{y}", r"\ddddot{z}",
@@ -142,6 +140,14 @@ def export_case(api, file, name, directory, documents):
         "double-breaks": [r"\newpage", r"\clearpage"],
         "limits-inline": [r"\setlength{\emergencystretch}{1.5em}", r"\{x \mid \inf_", r"\left\{"],
     }.get(name, [])
+    if name.startswith("manual-refs-"):
+        # The author supplied a sample label. Keep it even when there
+        # are only ten entries and {10} would have the same width.
+        required.extend([r"\begin{thebibliography}{99}", r"\bibitem{j}", r"\end{thebibliography}"])
+        if name == "manual-refs-left":
+            required.append(r"\raggedright")
+        else:
+            required.extend([r"\cite{a}", r"\cite{j}"])
     if name == "book-explicit-toc" and tex.count(r"\addcontentsline") != 2:
         raise ValueError("an independent contents line was lost or a paired entry was repeated")
     if name == "book-page-titles" and tex.count(r"\markboth{") != 2:
