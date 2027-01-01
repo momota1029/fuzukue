@@ -993,6 +993,7 @@ impl Japanese {
         let mut cjk = false;
         let mut fontspec = false;
         let mut ptex_driver = flag("dvipdfmx") || flag("uplatex") || flag("platex");
+        let mut japanese_metadata = false;
         let mut custom_cjk = false;
         if !bx {
             for (cmd, tail) in preamble_commands(s) {
@@ -1020,6 +1021,10 @@ impl Japanese {
                         fontspec = true
                     }
                     "setCJKmainfont" | "setCJKsansfont" | "setCJKmonofont" => cjk = true,
+                    "title" | "author" | "date" if xe => {
+                        japanese_metadata |= group(skip_option(tail))
+                            .is_some_and(|(text, _)| text.chars().any(japanese));
+                    }
                     _ => {}
                 }
             }
@@ -1028,9 +1033,18 @@ impl Japanese {
         let latin = standard && !fontspec;
         // In a plain (u)pLaTeX article, the standard Mincho em is
         // 0.962216 of the Latin em (jy2mc.fd). A DVI driver alone is
-        // also common in Latin-only papers, which need no scale option.
-        let ja = if latin && ptex_driver && !custom_cjk && body.chars().any(japanese) {
-            0.962216
+        // also common in Latin-only papers. An explicit editor directive
+        // takes precedence over the driver, as it does for AMS documents.
+        let ptex_article = latin
+            && !custom_cjk
+            && match super::super::engine::program(preamble).as_deref() {
+                Some("uplatex" | "uptex" | "platex" | "ptex") => true,
+                Some(_) => false,
+                None => ptex_driver,
+            }
+            && (japanese_metadata || strip_comments(body).chars().any(japanese));
+        let ja = if ptex_article {
+            (0.962216_f64 * 65536.).round() / 65536.
         } else if xe {
             1.
         } else if bx {
@@ -1503,8 +1517,8 @@ impl Japanese {
         }
         if bx {
             param(&mut args, "japanese_scale", ja, 0.924715);
-        } else if xe {
-            param(&mut args, "japanese_scale", ja, 1.);
+        } else if ptex_article {
+            args.push(r#"japanese="ptex""#.into());
         }
         if xe
             && s.split_once(r"\setCJKmainfont")
@@ -1686,7 +1700,7 @@ impl Japanese {
             class,
             english: standard || flag("english"),
             xe,
-            ptex: !xe && !lua_engine && (!bx || flag("uplatex") || flag("platex")),
+            ptex: ptex_article || !xe && !lua_engine && (!bx || flag("uplatex") || flag("platex")),
             lua_engine,
             design,
             columns,
@@ -2172,20 +2186,30 @@ fn jsclasses_article_chooses_fonts_from_active_declarations_only() {
 }
 
 #[test]
-fn jsclasses_article_keeps_the_ptex_japanese_scale_only_for_japanese_text() {
+fn jsclasses_article_selects_ptex_only_for_japanese_text() {
     let writer = |class: &str, setup: &str, body: &str| {
         let source = format!(r"\documentclass{class}{{article}}{setup}");
         Japanese::read(&source, body)
             .unwrap()
             .writer(&serde_json::Value::Null)
     };
-    let scaled = "article(japanese_scale=0.962216, manuscript::get())";
+    let ptex = r#"article(japanese="ptex", manuscript::get())"#;
     let cm = "article(manuscript::get())";
     let driver = r"\usepackage[dvipdfmx,unicode,hidelinks]{hyperref}";
-    assert_eq!(writer("", driver, "本文。"), scaled);
-    assert_eq!(writer("[uplatex]", "", "本文。"), scaled);
-    assert_eq!(writer("[dvipdfmx]", "", "本文。"), scaled);
+    assert_eq!(writer("", driver, "本文。"), ptex);
+    assert_eq!(writer("[uplatex]", "", "本文。"), ptex);
+    assert_eq!(writer("[dvipdfmx]", "", "本文。"), ptex);
     assert_eq!(writer("", driver, "Text."), cm);
+    assert_eq!(writer("", driver, "Text. % 日本語の注記\nMore."), cm);
+    assert_eq!(
+        writer("[dvipdfmx]", r"\title{和文}", r"\maketitle Text."),
+        ptex
+    );
+    assert_eq!(writer("", "\n% !TeX program = uplatex\n", "本文。"), ptex);
+    assert_eq!(
+        writer("[dvipdfmx]", "\n% !TeX program = xelatex\n", "本文。"),
+        cm
+    );
     assert_eq!(writer("", "", "本文。"), cm);
     assert_eq!(
         writer(

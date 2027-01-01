@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/5be672e4e4ac752a4673785507b02efa7c56da76) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/ea3eeb771a819df6048adc092c4b4ecce1f0e394) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -94,6 +94,19 @@ pdfLaTeX で `amsart` の固定例を組み、参照 PDF を使わずに移行�
 8〜12 pt の 5 サイズで左・右の採番を試し、各 25 例の式番号と行数を照合する。
 測るのは直前の文から各等号と次の文までの基線の距離、番号の基線と横位置。
 いずれも許容差は 0.06 PDF ポイント。ページの余白や数式の全字形はこの検査に含めない。
+
+### 標準 article の和文
+
+標準の article を upLaTeX で組む原稿には、移行時に
+`article(japanese="ptex", manuscript::get())` を使う。
+本文や表題などの和文と、エディタのエンジン指定や dvipdfmx などの手がかりから判定する。
+コメント中の和文だけでは切り替えない。fontspec や xeCJK などの指定がある場合は従来の扱いを保つ。
+
+直接 PDF では、和文の字間の伸縮と和欧文の境界の空きを upLaTeX に合わせる。
+再出力した TeX は `pxjahyper` を含む環境で `uplatex main.tex` を実行し、
+参照が確定したら `dvipdfmx main.dvi` で組む。
+既存の `japanese_scale=0.962216` だけの指定は倍率のみを変える。
+元の組版が標準の upLaTeX なら、この倍率指定を `japanese="ptex"` に置き換えて切り替えられる。
 
 ### Beamer
 
