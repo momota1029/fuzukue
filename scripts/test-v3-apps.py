@@ -31,13 +31,26 @@ class Desk:
         assert workspace["children"] == [
             {"kind": "editor", "id": "manuscript", "value": ""}
         ]
-        expected = ["notes", "policy"] if '\\inbox("policy")' in source else None
-        if 'inbox("voice")' in source:
-            expected = ["chapters", "cards", "references", "voice"]
-        if expected:
-            assert [n["id"] for n in inboxes] == expected
+        if 'inbox("policy")' in source:
+            expected = ["notes", "policy"]
+        elif 'inbox("chapters")' in source:
+            expected = ["chapters", "cards", "references"]
+            if 'inbox("voice")' in source:
+                expected.append("voice")
+        elif 'inbox("passage")' in source:
+            expected = ["passage", "notes", "relations"]
         else:
-            assert len(inboxes) == 3
+            expected = ["inquiry", "evidence", "review"]
+        # Also used with historical app sources by test-v3-compat.py.
+        if 'inbox("desk-home")' in source:
+            if "chapters" in expected:
+                expected.insert(0, "math-cards")
+            expected = ["desk-home", "desk-create", *expected, "resume", "inspection", "labo-shelf"]
+            if 'inbox("math-desk")' in source:
+                expected.insert(1, "math-desk")
+            if "passage" in expected:
+                expected.append("route")
+        assert [n["id"] for n in inboxes] == expected
         assert all(n["kind"] == "inbox" for n in inboxes)
 
     def send(self, op, **args):
@@ -60,6 +73,12 @@ class Desk:
         return next(
             n["value"] for n in nodes(self.frame["screen"]) if n.get("id") == key
         )
+
+    def buttons(self):
+        return {
+            node["id"]: node["title"] for node in nodes(self.frame["screen"])
+            if node["kind"] == "button"
+        }
 
     def click(self, key):
         self.send("click", revision=self.frame["revision"], id=key)
@@ -106,7 +125,7 @@ def reading(app):
     app.edit("location", "見本 第2版・p.5")
     app.edit("summary", r"「\title」や %{x} は文字列")
     app.click("record")
-    assert app.state[3].startswith(note + "\n追記\n\n【読解】")
+    assert app.value("notes-text").startswith(note + "\n追記\n\n【読解】")
     assert r"\title" in app.state[3]
     app.edit("location", "次回 p.6")
     app.edit("start", "定理 A")
@@ -138,7 +157,8 @@ def book(app):
     app.click("keep")
     assert app.state[4] and not app.state[5]  # No chapter yet.
     app.edit("outline", "準備\n\n数え上げ")
-    app.click("prev")
+    assert "prev" not in app.buttons()
+    assert "数え上げ" in app.buttons()["next"]
     assert app.state[2] == "1"
     app.click("next")
     assert app.value("current") == "第2章　数え上げ"
@@ -149,7 +169,8 @@ def book(app):
     app.edit("title", "応用")
     app.click("add")
     assert app.state[2:4] == ["3", ""]
-    app.click("next")
+    assert "next" not in app.buttons()
+    assert "数え上げ" in app.buttons()["prev"]
     assert app.value("current") == "第3章　応用"
     app.edit("key", "C9")
     app.click("link")
@@ -220,6 +241,39 @@ def research(app):
     app.edit("hypothesis", "区画によっても異なる")
     assert int(app.state[8]) > int(app.state[9])
     assert "再確認が必要" in app.value("status")
+
+
+def work_drafts(binary, source, name, state):
+    """Work data shares a column with an existing, independently editable note."""
+    field, column = {
+        "studio": ("memo", 0), "reading": ("notes-text", 3),
+        "book": ("links", 8), "research": ("log", 4),
+    }[name]
+    with open_app(binary, source, state) as app:
+        note = app.value(field)
+        app.edit("home-next", "根拠を確認")
+        before = app.value("queue").splitlines()
+        app.click("desk-queue-brief")
+        app.click("desk-queue-brief")
+        queued = app.value("queue").splitlines()
+        assert queued[:-1] == before and len(queued) == len(before) + 1
+        app.edit("desk-center", "最初の欄")
+        app.click("desk-swap-left")
+        assert app.value("desk-left") == "最初の欄"
+        app.edit("desk-material", "例 A")
+        app.click("desk-slide")
+        assert "例 A" in app.value("desk-center") and not app.value("desk-material")
+        assert app.value(field) == note
+        assert app.state[column].count("〔次の欄・labo-1〕") == 33
+    with open_app(binary, source, app.state) as restored:
+        assert restored.state == app.state
+        assert restored.value("next-task") == "根拠を確認"
+        assert "例 A" in restored.value("desk-center")
+        restored.click("desk-mode-0")
+        assert restored.value("desk-center") == "最初の欄"
+        assert restored.value(field) == note
+        restored.edit(field, note + "\n再開")
+        assert restored.value("home-next") == "根拠を確認"
 
 
 def previous_apps(binary, previous):
@@ -301,6 +355,7 @@ def main():
             "親しみやすい常体",
             "数値は半角",
         ]
+    work_drafts(args.binary, STUDIO, "studio", policy)
     print("studio: earlier notes, manuscript policy and restart passed")
     for scenario in (reading, book, research):
         name = scenario.__name__
@@ -313,6 +368,7 @@ def main():
         with open_app(args.binary, source, []) as app:
             scenario(app)
             frame = app.frame
+        work_drafts(args.binary, source, name, frame["state"])
         # This starts another process, with no hidden VM state from the first.
         with open_app(args.binary, source, frame["state"]) as resumed:
             assert resumed.state == frame["state"]
