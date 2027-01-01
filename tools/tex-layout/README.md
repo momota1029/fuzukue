@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/0535e0d5c770d1c2b52607e03a351e55a1805132) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/ae7be2742ca35d592abb4aeb322fdec69cc20d54) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -43,6 +43,8 @@ Beamer の欧文斜体には Latin Modern Sans Oblique の 8・9・10・12・17 
 この 5 書体がない旧版でも通常のサンセリフ体で表示できる。
 拡大率を適用する前の文字サイズで書体を選ぶ。旧版のフォント一式でも読み込めるように、
 追加書体の位置はファイルの有無と PostScript 名から決める。
+論文の `flushright` と `flushleft` は `\flushright:` と `\flushleft:` に移し、各段落を字下げする。行内の `\\` は `\newline()` として残す。手書きの文献内では `A. Writer. \newblock()Title.` のように区切りを扱う。直前の空白と `\newblock()` の幅は別に計算する。amsart は区切り自体に幅を加えない。Beamer の配置指示は従来どおりスライドの指定で扱う。
+
 Computer Modern の文字幅、斜体補正量、単語間の空きと伸縮量は TeX Live の TFM から再生成できる。
 
     python3 -B /tmp/yulang-tex/tools/tex-layout/metrics.py /tmp/tex-tables

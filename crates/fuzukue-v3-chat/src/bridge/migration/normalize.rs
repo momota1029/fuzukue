@@ -4208,9 +4208,13 @@ impl Document {
                             }
                             self.notes.insert("minipage の幅を本文幅に変更".into());
                         }
-                        "center" | "quote" | "quotation"
+                        "center" | "flushright" | "flushleft" | "quote" | "quotation"
                             if open
+                                && (!self.slides
+                                    || !matches!(kind, "flushright" | "flushleft"))
                                 && (self.layout.js.is_some()
+                                    || matches!(kind, "flushright" | "flushleft")
+                                        && self.layout.ams.is_some()
                                     || kind == "center"
                                         && (self.layout.ams.is_some()
                                             || self.layout.custom_head && !self.title))
@@ -4235,8 +4239,8 @@ impl Document {
                             self.paragraph();
                             if ams_center {
                                 self.emit("\n\n\\center{\n\n");
-                            } else if self.centered {
-                                self.emit(r"\center{");
+                            } else if self.centered || matches!(kind, "flushright" | "flushleft") {
+                                self.emit(format!("\\{kind}{{"));
                             } else {
                                 let mut n = 10;
                                 if let Some((size, inner)) = command(body.trim_start())
@@ -4872,6 +4876,24 @@ impl Document {
                     next = tail;
                 }
                 "beamertemplatebookbibitems" | "beamertemplatearticlebibitems" if self.slides => (),
+                "newblock"
+                    if !self.slides && (self.layout.js.is_some() || self.layout.ams.is_some()) =>
+                {
+                    // Preserve a word space before the control word. TeX
+                    // consumes the blanks after it, including a line end.
+                    self.emit(r"\newblock()");
+                    let rest = t.trim_start_matches([' ', '\t', '\r']);
+                    next = match rest.strip_prefix('\n') {
+                        Some(after)
+                            if !after
+                                .trim_start_matches([' ', '\t', '\r'])
+                                .starts_with('\n') =>
+                        {
+                            after.trim_start_matches([' ', '\t', '\r'])
+                        }
+                        _ => rest,
+                    };
+                }
                 "newblock" => self.text.push(' '),
                 "em" | "colrule" => (),
                 "qed"

@@ -469,7 +469,7 @@ impl Document {
         }
         // The scanner only sees the expansion up to the end of the
         // closing list. Apply its paragraph continuation to the outer tail.
-        if ["center", "quote", "quotation"]
+        if ["center", "flushright", "flushleft", "quote", "quotation"]
             .iter()
             .any(|kind| def.close.trim_end().ends_with(&format!(r"\end{{{kind}}}")))
         {

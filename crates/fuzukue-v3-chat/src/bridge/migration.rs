@@ -2192,6 +2192,28 @@ See \ref{fig:point} and \ref{tab:data}.
     }
 
     #[test]
+    fn flush_environments_keep_manual_lines_and_paragraphs_together() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[11pt]{article}
+\usepackage{parskip}
+\begin{document}
+\begin{flushright}First line\\Second line
+
+Next paragraph\end{flushright}
+Between.
+\begin{flushleft}Left sentence\\Last line\end{flushleft}
+Closing.
+\end{document}",
+            &[
+                "\\flushright:\n    First line\\newline()Second line\n\n    Next paragraph",
+                "\\noindent()\n\nBetween.",
+                "\\flushleft:\n    Left sentence\\newline()Last line",
+                "\\noindent()\n\nClosing.",
+            ],
+        )
+    }
+
+    #[test]
     fn japanese_center_and_quote_continue_only_the_current_paragraph() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{jsarticle}
@@ -4001,8 +4023,8 @@ After the list.
         verify_layout_fixture(
             input,
             &[
-                r"\emph[Metric Measure Geometry], volume",
-                r"\textit[Journal], 2026.",
+                r"Writer. \newblock()\emph[Metric Measure Geometry], volume",
+                r"Author. \newblock()\textit[Journal], 2026.",
             ],
         )
     }
