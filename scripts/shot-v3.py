@@ -2213,8 +2213,8 @@ def exercise_attachments(api, directory):
     shot("image-preview")
 
 
-def open_manuscript(name, peer=False):
-    click(152, 65)
+def open_manuscript(name, peer=False, *, folder_x=152):
+    click(folder_x, 65)
     time.sleep(0.6)
     if peer:
         click(378, 229)
@@ -2298,8 +2298,8 @@ def exercise_work_drafts(api, directory):
     source = (desk["APPS"] / "research.yu").read_text(encoding="utf-8")
     before = (directory / "papers" / PAPER).read_bytes()
     with desk["open_app"](os.environ["FUZUKUE_YUMARK_APP"], source, []) as app:
-        for key, title in [("A", "仮定"), ("B", "帰納法"), ("C", "結論")]:
-            app.edit("math-input", key)
+        for step, title in [("A", "仮定"), ("B", "帰納法"), ("C", "結論")]:
+            app.edit("math-input", step)
             app.click("math-new")
             app.edit("math-location", title)
         initial = app.state
@@ -2309,23 +2309,50 @@ def exercise_work_drafts(api, directory):
         middle = app.state
     api("state", "saved", file=PAPER, app_id="research",
         base=snapshot()["known"]["app"], state=initial)
-    wait(heading_ready, "paper before switching to research", timeout=45)
-    click(163, 842)
-    time.sleep(1.5 * PACE)
-    open_manuscript(PAPER)
-    click(995, 64)  # Show the paper next to the proof.
+    def selected(box):
+        return bytes.fromhex("e2f1eb") in paper_pixels(box)
+
+    # Visit the third contents row by its blank area. The paper's return
+    # route and the proof steps stored by Research are independent.
+    move(920, 35)
+    wait(lambda: selected("12x12+63+56") and min(paper_pixels("130x17+466+428")) < 110,
+         "rendered contents", timeout=45)
+    move(740, 437)
+    shot("reader-preview", delay=1)
+    click(740, 437)
+    move(920, 35)
+    wait(lambda: bytes.fromhex("e4f6f2") in paper_pixels("36x32+331+341"),
+         "linked section", timeout=30)
+    shot("reader-section")
+    click(373, 788)
+    wait(lambda: min(paper_pixels("130x17+466+428")) < 110
+         and bytes.fromhex("e4f6f2") not in paper_pixels("36x32+331+341"),
+         "return to contents")
+    shot("reader-return")
+    key("Control_L", "4")
+    wait(lambda: selected("5x5+13+200"), "research activity", timeout=30)
     time.sleep(0.8 * PACE)
-    click(1145, 842)
+    open_manuscript(PAPER, folder_x=195)
+    # The method-development app widens the two sidebars after loading.
+    wait(lambda: selected("15x15+497+153"), "research columns", timeout=60)
+    click(867, 99)  # Return to the paper from the conversation.
+    time.sleep(0.6 * PACE)
+    click(835, 166)  # Layout
+    wait(lambda: selected("15x15+736+261"), "layout controls")
+    click(774, 274)  # Materials and tools
+    wait(lambda: bytes.fromhex("126759") in paper_pixels("26x4+975+818"), "research tools")
+    click(1023, 842)
     shot("research-home", delay=1)
-    click(1180, 842)
+    click(1057, 842)
+    wait(lambda: selected("9x9+951+364"), "return to the origin button")
     shot("proof-path", delay=1)
-    click(1125, 404)  # Return directly from C to A.
+    click(1025, 374)  # Return directly from C to A.
     wait(lambda: snapshot()["app"] == origin, "proof origin")
     shot("proof-origin", delay=0.8)
-    click(1125, 258)  # Forward to B, keeping C ahead.
+    click(1021, 297)  # Forward to B, keeping C ahead.
     wait(lambda: snapshot()["app"] == middle, "resume proof step B")
     shot("proof-resumed", delay=0.8)
-    click(1214, 842)
+    click(1091, 842)
     shot("research-outline", delay=1)
     assert (directory / "papers" / PAPER).read_bytes() == before
     print("research: returned to A and resumed at B without editing the manuscript")
