@@ -243,6 +243,13 @@ fn starts_text(rest: &str) -> bool {
                     | "textrm"
                     | "texttt"
                     | "textcolor"
+                    | "href"
+                    | "hyperref"
+                    | "hyperlink"
+                    | "url"
+                    | "nolinkurl"
+                    | "path"
+                    | "today"
                     | "ref"
                     | "eqref"
                     | "cite"
@@ -272,6 +279,11 @@ fn paragraph_after_a_list_respects_blank_lines_and_comments() {
         "% line\n次",
         "\n% comment\n$ x $",
         "\n\\textbf{A}",
+        "\n\\href{mailto:a@example.org}{Email}",
+        "\n\\hyperref[sec:intro]{Introduction}",
+        "\n\\hyperlink{intro}{Introduction}",
+        "\n\\path{draft.tex}",
+        "\n\\today",
         "\n\\(a\\)",
     ] {
         assert!(continues_text(s), "{s:?}");
@@ -325,6 +337,80 @@ struct Units {
 }
 
 impl Units {
+    // parskip.sty reads the class baseline skip at package load time.
+    // Preserve the natural widths in article() in declaration order.
+    fn article_paragraphs(&self, preamble: &str, pitch: f64) -> (Option<f64>, Option<f64>) {
+        let length = |s: &str| {
+            let s = group(s)
+                .filter(|(_, tail)| tail.trim().is_empty())
+                .map_or(s, |(v, _)| v);
+            let first = s.split_ascii_whitespace().next()?;
+            let value = if let Some(n) = first.strip_suffix(r"\baselineskip") {
+                if n.is_empty() {
+                    pitch
+                } else {
+                    number(n)? * pitch
+                }
+            } else {
+                self.length(first)?
+            };
+            (0.0..=144.).contains(&value).then_some(value)
+        };
+        let (mut skip, mut indent) = (None, None);
+        // A literal AtBeginDocument hook runs after all package defaults
+        // and ordinary assignments, even when registered before them.
+        let hooks = preamble_commands(preamble)
+            .filter(|(cmd, _)| *cmd == "AtBeginDocument")
+            .filter_map(|(_, tail)| group(tail))
+            .flat_map(|(body, _)| preamble_commands(body))
+            .filter(|(cmd, _)| *cmd == "setlength");
+        for (cmd, tail) in preamble_commands(preamble).chain(hooks) {
+            match cmd {
+                "usepackage" | "RequirePackage" => {
+                    let (opts, tail) = option(tail).unwrap_or(("", tail));
+                    if !group(tail)
+                        .is_some_and(|(s, _)| s.split(',').any(|p| p.trim() == "parskip"))
+                    {
+                        continue;
+                    }
+                    let previous = indent;
+                    skip = Some(0.5 * pitch);
+                    indent = Some(0.);
+                    for opt in key_values(opts) {
+                        let (key, value) = opt.split_once('=').unwrap_or((opt, ""));
+                        match key.trim() {
+                            "skip" if !value.trim().is_empty() => skip = length(value),
+                            "indent" if !opt.contains('=') || value.trim() == r"\parindent" => {
+                                indent = previous
+                            }
+                            "indent" => indent = length(value),
+                            _ => {}
+                        }
+                    }
+                }
+                "setlength" => {
+                    // \setlength takes a single token or a braced register.
+                    let Some((key, tail)) = group(tail)
+                        .and_then(|(key, tail)| Some((key.trim().strip_prefix('\\')?, tail)))
+                        .or_else(|| super::command(tail.trim_start()))
+                    else {
+                        continue;
+                    };
+                    let Some((value, _)) = group(tail) else {
+                        continue;
+                    };
+                    match key {
+                        "parskip" => skip = length(value),
+                        "parindent" => indent = length(value),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        (skip, indent)
+    }
+
     fn length(&self, text: &str) -> Option<f64> {
         let s = text.split_ascii_whitespace().next()?;
         for (end, factor) in [
@@ -1088,25 +1174,27 @@ impl Japanese {
         } else {
             1.38 * zw
         };
-        let set = |name, fallback: f64| {
+        let explicit = |name| {
             setting(s, r"\setlength", name)
                 .and_then(len)
                 .filter(|v| (0.0..=144.).contains(v))
-                .unwrap_or(fallback)
         };
-        let indent = set(
-            r"\parindent",
-            if xe {
-                PT * match design {
-                    11 => 17.,
-                    12 => 18.,
-                    _ => 15.,
-                }
-            } else {
-                zw
-            },
-        );
-        let parskip = set(r"\parskip", 0.);
+        let set = |name, fallback: f64| explicit(name).unwrap_or(fallback);
+        let (paragraph_gap, paragraph_indent) = if xe {
+            units.article_paragraphs(s, cv)
+        } else {
+            (explicit(r"\parskip"), explicit(r"\parindent"))
+        };
+        let indent = paragraph_indent.unwrap_or(if xe {
+            PT * match design {
+                11 => 17.,
+                12 => 18.,
+                _ => 15.,
+            }
+        } else {
+            zw
+        });
+        let parskip = paragraph_gap.unwrap_or(0.);
         let mut geom = Vec::new();
         let mut layout_at = s.len();
         for (at, _) in s.match_indices('\\') {
@@ -1469,14 +1557,14 @@ impl Japanese {
                 param(&mut args, "height", depth / MM, -1.);
             }
         }
-        if latin && setting(s, r"\setlength", r"\parskip").is_some() {
+        if latin && paragraph_gap.is_some() {
             // article.cls gives the default zero skip a point of stretch.
             // Keep an explicit, rigid zero distinct from an omitted skip.
             param(&mut args, "parskip", parskip / pt, -1.);
         } else {
             param(&mut args, "parskip", parskip / pt, 0.);
         }
-        if setting(s, r"\setlength", r"\parindent").is_some() {
+        if paragraph_indent.is_some() {
             param(&mut args, "parindent", indent / pt, -1.);
         }
         param(&mut args, "stretch", stretch, 1.);
@@ -2131,6 +2219,71 @@ fn class_header_overrides_do_not_request_geometry() {
     for key in ["margin=", "top=", "headsep="] {
         assert!(!writer.contains(key), "{writer}");
     }
+}
+
+#[test]
+fn article_parskip_package_uses_class_pitch_and_declaration_order() {
+    let writer = |size, setup: &str| {
+        let source = format!(r"\documentclass[{size}pt]{{article}}{setup}");
+        Japanese::read(&source, "Text.")
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    for (size, gap) in [(10, "6"), (11, "6.8"), (12, "7.25")] {
+        let opt = if size == 10 {
+            String::new()
+        } else {
+            format!("size={size}, ")
+        };
+        assert_eq!(
+            writer(size, r"\usepackage{amsmath, parskip}"),
+            format!("article({opt}parskip={gap}, parindent=0, manuscript::get())")
+        );
+    }
+    assert_eq!(
+        writer(
+            10,
+            r"\setlength{\parskip}{1pt}\RequirePackage[skip={8pt plus 2pt},indent=3pt]{parskip}"
+        ),
+        "article(parskip=8, parindent=3, manuscript::get())"
+    );
+    assert_eq!(
+        writer(
+            10,
+            r"\setlength{\parindent}{2pt}\usepackage[skip=.25\baselineskip,indent]{parskip}"
+        ),
+        "article(parskip=3, parindent=2, manuscript::get())"
+    );
+    assert_eq!(
+        writer(
+            10,
+            r"\setlength\parindent{4pt}\usepackage[indent=\parindent]{parskip}\setlength\parskip{7pt}"
+        ),
+        "article(parskip=7, parindent=4, manuscript::get())"
+    );
+    assert_eq!(
+        writer(
+            11,
+            r"\AtBeginDocument{\setlength{\parskip}{5pt}\setlength{\parindent}{1pt}}
+              \usepackage{parskip}\setlength{\parskip}{7pt}
+              \AtBeginDocument{\setlength{\parindent}{0pt}}"
+        ),
+        "article(size=11, parskip=5, parindent=0, manuscript::get())"
+    );
+    assert_eq!(
+        writer(
+            10,
+            r"\usepackage{parskip}\setlength{\parskip}{0pt}\setlength{\parindent}{5pt}"
+        ),
+        "article(parskip=0, parindent=5, manuscript::get())"
+    );
+    assert_eq!(
+        writer(
+            10,
+            r"\newcommand{\unused}{\usepackage{parskip}}\iffalse\usepackage{parskip}\fi"
+        ),
+        "article(manuscript::get())"
+    );
 }
 
 #[test]

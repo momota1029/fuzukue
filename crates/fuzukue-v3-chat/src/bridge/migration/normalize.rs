@@ -580,6 +580,27 @@ fn upright_text_keeps_its_shape_command_in_article_prose() -> Result<()> {
 }
 
 #[test]
+fn article_contact_lines_stay_in_one_paragraph_with_parskip() -> Result<()> {
+    let doc = Document::parse(
+        r"\documentclass[11pt]{article}
+\usepackage{parskip}
+\begin{document}
+Name\\
+\href{mailto:a@example.org}{Email}\\
+\today
+
+Next paragraph.
+\end{document}",
+        false,
+    )?;
+    assert_eq!(
+        doc.markers.iter().filter(|s| *s == r"\newline()").count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn beamer_prose_breaks_keep_one_paragraph_and_respect_frame_boundaries() -> Result<()> {
     let doc = Document::parse(
         r"\documentclass{beamer}
