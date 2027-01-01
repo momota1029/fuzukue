@@ -1875,6 +1875,16 @@ fn paired_display_glue_preserves_stretch_and_shrink() {
     }
 }
 
+#[test]
+fn equation_reference_joins_a_japanese_group_across_a_soft_endline() {
+    let macros = std::collections::BTreeMap::new();
+    let join = |s| Japanese::joined_line(None, r"\emph{例。}", "]", s, &macros);
+    assert_eq!(join("\n  \\eqref{x}"), Some(r"\eqref{x}"));
+    assert_eq!(join("\r\n\\eqref{x}"), Some(r"\eqref{x}"));
+    assert_eq!(join("\n\\label{x}"), None);
+    assert_eq!(join("\n\n\\eqref{x}"), None);
+}
+
 impl Japanese {
     /// pTeX also drops a soft endline after a Japanese character at
     /// the end of a group. Inspect the input before a font command
@@ -1929,7 +1939,7 @@ impl Japanese {
                 style(name)
                     || matches!(
                         name,
-                        "nolinkurl" | "url" | "href" | "hyperref" | "pageref" | "ref"
+                        "nolinkurl" | "url" | "href" | "hyperref" | "pageref" | "ref" | "eqref"
                     )
                     || macros.get(name).is_some_and(|(arity, body)| {
                         *arity == 1
