@@ -1936,6 +1936,36 @@ Text.
     }
 
     #[test]
+    fn theorem_textup_preserves_bold_and_sans_contexts() -> Result<()> {
+        for class in [
+            r"\documentclass{amsart}",
+            r"\documentclass[uplatex,11pt]{jsarticle}",
+        ] {
+            let tex = format!(
+                r"{class}
+\usepackage{{amsthm}}
+\newtheorem{{lemma}}{{Lemma}}
+\begin{{document}}
+\begin{{lemma}}
+Assume \textup{{(UI)}}. Use \textbf{{\textup{{bold}}}} and \textsf{{\textup{{sans}}}}.
+Then \textnormal{{normal}}.
+\end{{lemma}}
+\end{{document}}"
+            );
+            verify_layout_fixture(
+                &tex,
+                &[
+                    r"\textup[(UI)]",
+                    r"\strong[\textup[bold]]",
+                    r"\sans_serif[\textup[sans]]",
+                    r"\textnormal[normal]",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn upright_proof_titles_are_local_to_one_heading() -> Result<()> {
         for class in [
             r"\documentclass{amsart}",

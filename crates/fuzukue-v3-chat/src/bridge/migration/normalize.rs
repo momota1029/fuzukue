@@ -556,6 +556,30 @@ fn ensured_text_symbol(body: &str) -> Option<char> {
 }
 
 #[test]
+fn upright_text_keeps_its_shape_command_in_article_prose() -> Result<()> {
+    for class in [
+        r"\documentclass[uplatex]{jsarticle}",
+        r"\documentclass{amsart}",
+    ] {
+        let source = format!(
+            r"{class}
+\begin{{document}}
+\textit{{First \textup{{(UI)}} then \textnormal{{normal}}.}}
+\end{{document}}"
+        );
+        let doc = Document::parse(&source, false)?;
+        for tag in [r"\textup[", r"\textnormal["] {
+            assert_eq!(
+                doc.markers.iter().filter(|s| *s == tag).count(),
+                1,
+                "{class}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn beamer_prose_breaks_keep_one_paragraph_and_respect_frame_boundaries() -> Result<()> {
     let doc = Document::parse(
         r"\documentclass{beamer}
@@ -3111,6 +3135,12 @@ impl Document {
                     }
                     continue;
                 }
+                let trailing_marker = |text: &str| {
+                    text.strip_suffix('\u{e001}')
+                        .and_then(|s| s.rsplit_once('\u{e000}'))
+                        .and_then(|(_, s)| s.parse::<usize>().ok())
+                        .and_then(|id| self.markers.get(id))
+                };
                 // TeX has no Markdown list prefix. Keep an ordinary dot
                 // or hyphen from turning the entire following text run
                 // (including our generated markers) into a literal block.
@@ -3118,11 +3148,7 @@ impl Document {
                     let left = text.trim_end_matches([' ', '\t']);
                     // A visible sign already occupies this line.
                     // Its number and period cannot introduce a list.
-                    let sign = left
-                        .strip_suffix('\u{e001}')
-                        .and_then(|s| s.rsplit_once('\u{e000}'))
-                        .and_then(|(_, s)| s.parse::<usize>().ok())
-                        .and_then(|id| self.markers.get(id))
+                    let sign = trailing_marker(left)
                         .is_some_and(|s| matches!(s.as_str(), r"\section_sign;" | r"\ja_dash;"));
                     left.is_empty() || left.ends_with(['\n', '\u{e001}']) && !sign
                 };
@@ -3139,7 +3165,12 @@ impl Document {
                 // without constructing a comment in the Yumark source.
                 if c == '/' && !s.starts_with("//") && !s.starts_with("/*") {
                     self.emit("/");
-                } else if c == '(' && !self.text.ends_with('\u{e001}') {
+                } else if c == '('
+                    && (!self.text.ends_with('\u{e001}')
+                        // An open inline argument already separates the
+                        // parenthesis from the preceding command name.
+                        || trailing_marker(&self.text).is_some_and(|s| s.ends_with('[')))
+                {
                     self.emit("(");
                 } else if prefix || matches!(c, '(' | '/' | '[' | ']' | '*' | '#' | '\x60') {
                     self.emit(format!(r#"\chars("{c}")"#));
@@ -5990,9 +6021,9 @@ impl Document {
                             && !body.contains(r"\uncover");
                         let emphasis = bold && cmd == "emph"
                             || cmd == "textit" && !body.contains(['\n', '\r']);
+                        let article = self.layout.js.is_some() || self.layout.ams.is_some();
                         let italic = emphasis
-                            && (self.layout.js.is_some()
-                                || self.layout.ams.is_some()
+                            && (article
                                 || self.stock_deck()
                                 || self.slides && self.layout.styled_frame()
                                 || self.talkstyle && self.layout.theme.is_some());
@@ -6001,24 +6032,25 @@ impl Document {
                         } else {
                             None
                         };
-                        let sans = cmd == "textsf"
-                            && (self.layout.js.is_some() || self.layout.ams.is_some())
-                            && !body.contains("\n\n");
-                        let face = if italic
-                            && cmd == "emph"
-                            && (self.layout.ams.is_some() || self.layout.js.is_some())
-                        {
+                        let sans = cmd == "textsf" && article && !body.contains("\n\n");
+                        let proof_heading = self.statements.proof_heading_depth == Some(depth);
+                        let face = if italic && cmd == "emph" && article {
                             Some(r"\emph[")
                         } else if italic {
                             Some(r"\textit[")
                         } else if sans {
                             Some(r"\sans_serif[")
-                        } else if (cmd == "textnormal" && self.layout.ams.is_some()
-                            || matches!(cmd, "textnormal" | "textup")
-                                && self.statements.proof_heading_depth == Some(depth))
+                        } else if matches!(cmd, "textnormal" | "textup")
+                            && (proof_heading || article)
                             && !body.contains("\n\n")
                         {
-                            Some(r"\textnormal[")
+                            // Only a proof heading's default face allows
+                            // \textup to reset the family and weight too.
+                            Some(if cmd == "textup" && !proof_heading {
+                                r"\textup["
+                            } else {
+                                r"\textnormal["
+                            })
                         } else if bold {
                             Some(r"\strong[")
                         } else {
