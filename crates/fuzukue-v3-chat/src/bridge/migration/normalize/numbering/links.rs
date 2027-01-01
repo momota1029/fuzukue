@@ -158,7 +158,8 @@ impl Numbers {
                     insert = format!("({insert})");
                 }
                 // Word boundaries were implicit on either side of a quote.
-                if (before.ends_with(char::is_alphanumeric) && insert.starts_with('\\'))
+                if (before.ends_with(char::is_alphanumeric)
+                    && (insert.starts_with('\\') || insert.starts_with("normal(")))
                     || (before.ends_with('"')
                         && !changes
                             .last()
@@ -213,7 +214,16 @@ impl Numbers {
                     label.push(' ');
                 }
             }
-            if !label.is_empty() {
+            // The space between the cleveref name and number is real glue,
+            // even in math mode. Preserve the ordinary quoted fallback for
+            // names that cannot be written as a literal math alphabet.
+            if let Some(name) = label.strip_suffix(' ').filter(|name| {
+                doc.crossrefs.math_names.contains(&id)
+                    && !name.is_empty()
+                    && name.bytes().all(|c| c.is_ascii_alphabetic())
+            }) {
+                parts.push(format!(r#"normal({name}) " ""#));
+            } else if !label.is_empty() {
                 parts.push(format!(r#""{label}""#));
             }
             offsets.push(size - s.len() + plain.len());
@@ -271,6 +281,53 @@ mod tests {
         let (out, count) = convert(&doc, &format!(r#"x^"{eq}式"" ""{raw}"" ""#), items);
         assert_eq!(out, r#"x^(\eqnum("eq_x") "式") " " \refnum("eq_x") " ""#);
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn math_cleveref_uses_the_shared_counter_and_keeps_the_number_live() {
+        let mut doc = Document::default();
+        doc.statements
+            .declare("theorem", "Theorem", None, None, false);
+        doc.statements
+            .declare("lemma", "Lemma", Some("theorem"), None, false);
+        doc.crossrefs.english_names();
+        doc.crossrefs.collect(
+            r"\begin{lemma}\label{x}Text\end{lemma}",
+            Some(&doc.statements),
+        );
+        let item = json!({"kind":"lemma","label":"x","target":"lem_x"});
+        let upper = doc.math_link("Cref", "x");
+        let lower = doc.math_link("cref", "x");
+        let text = doc.math_text_link("Cref", "x");
+        let input = format!(r#"a"{upper}"b+"{lower}"+"{text}""#);
+        let (out, count) = convert(&doc, &input, json!([item]));
+        assert_eq!(count, 3);
+        assert_eq!(
+            out,
+            r#"a normal(Theorem) " " \refnum("lem_x") b+normal(theorem) " " \refnum("lem_x")+"Theorem " \refnum("lem_x")"#
+        );
+        for items in [json!([]), json!([item, item])] {
+            assert_eq!(convert(&doc, &input, items), (input.clone(), 0));
+        }
+    }
+
+    #[test]
+    fn math_cleveref_does_not_restyle_groups_or_multiword_names() {
+        let mut doc = Document::default();
+        doc.crossrefs.english_names();
+        doc.crossrefs.collect(r"\section{Title}\label{a}", None);
+        let item = json!({"kind":"heading","label":"a","target":"sec_a"});
+        let group = doc.math_link("Cref", "a,a");
+        let (out, count) = convert(&doc, &format!(r#""{group}""#), json!([item]));
+        assert_eq!(count, 2);
+        assert!(!out.contains("normal("));
+        doc.crossrefs
+            .declaration("Crefname", "{section}{Main section}{Main sections}")
+            .unwrap();
+        let custom = doc.math_link("Cref", "a");
+        let (out, count) = convert(&doc, &format!(r#""{custom}""#), json!([item]));
+        assert_eq!(count, 1);
+        assert_eq!(out, r#""Main section " \refnum("sec_a")"#);
     }
 
     #[test]

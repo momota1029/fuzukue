@@ -12,6 +12,9 @@ pub(super) struct CrossRefs {
     live_names: ReferenceNames,
     active: bool,
     groups: BTreeMap<usize, usize>,
+    // Only a direct \Cref in math sets its name as individual variables.
+    // A reference inside \text keeps the surrounding text face.
+    pub(super) math_names: BTreeSet<usize>,
     name_in_link: bool,
     capitalize: bool,
     full_names: bool,
@@ -808,6 +811,18 @@ impl Document {
     }
 
     pub(super) fn math_link(&mut self, cmd: &str, key: &str) -> String {
+        let marker = self.markers.len();
+        let link = self.math_text_link(cmd, key);
+        if matches!(cmd, "cref" | "Cref")
+            && !key.contains(',')
+            && self.numbering.links.contains_key(&marker)
+        {
+            self.crossrefs.math_names.insert(marker);
+        }
+        link
+    }
+
+    pub(super) fn math_text_link(&mut self, cmd: &str, key: &str) -> String {
         if !matches!(cmd, "cref" | "Cref" | "autoref") {
             return self.math_reference(key, matches!(cmd, "eqref" | "myref"));
         }
@@ -821,13 +836,23 @@ impl Document {
             let primary = self.crossrefs.aliases.get(k).map_or(k, String::as_str);
             if let Some(kind) = self.crossrefs.labels.get(primary) {
                 parens = kind == "equation" && cmd != "autoref";
+                // Like a prose cleveref, a single reference follows the
+                // shared counter (or its explicit aliascnt reference kind).
+                let kind = if cmd != "autoref" && !key.contains(',') {
+                    self.statements.counter(kind).unwrap_or(kind)
+                } else {
+                    kind.as_str()
+                };
                 let auto = (cmd == "autoref")
                     .then(|| self.macros.get(&format!("{kind}autorefname")))
                     .flatten()
                     .filter(|(n, _)| *n == 0)
                     .map(|(_, name)| name.trim());
                 if let Some(name) = auto
-                    .or_else(|| self.crossrefs.name(kind, cmd != "cref", false))
+                    .or_else(|| {
+                        self.crossrefs
+                            .name(kind, cmd != "cref" || self.crossrefs.capitalize, false)
+                    })
                     .or_else(|| self.theorems.get(kind).map(String::as_str))
                     .filter(|s| s.chars().all(|c| c.is_alphanumeric() || c == ' '))
                 {

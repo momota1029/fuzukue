@@ -277,7 +277,7 @@ impl Document {
                         } else if cmd == "ref" {
                             label.push_str(&self.math_number(key, numbering::MathLink::TextRef));
                         } else {
-                            label.push_str(&self.math_link(cmd, key));
+                            label.push_str(&self.math_text_link(cmd, key));
                         }
                         body = tail;
                         continue;
