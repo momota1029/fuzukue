@@ -1157,9 +1157,10 @@ PDF では同じカウンターを共有する定理・補題をまとめ、番�
 `sort`、`compress`、`nosort`、`nameinlink`、`noabbrev` などの指定は
 `\ref_style`、単純な名称の指定は `\ref_name` に集める。
 同じ種類の複数の参照を結ぶ語句は、例えば
-`\ref_style(pair="および", middle="，", last="，および", range="から")`
-として残す。`pair` は 2 件、`middle` と `last` は 3 件以上の途中と最後、
+`\ref_style(pair="および", middle="，", final="，および", range="から")`
+として残す。`pair` は 2 件、`middle` と `final` は 3 件以上の途中と最後、
 `range` は圧縮した範囲の区切りに使う。前後の空白も文字列に含める。
+`final` は TeX に戻すときに `\creflastconjunction` になる。
 異なる種類の参照を結ぶ語句は変更しない。
 外部参照、番号が固定された図、未解決のラベルなどでは、原稿内の参照と同じ自動更新は行わない。
 対応表がない場合も書き出せる。コード例、文献キー、PDF の位置補正はこの復元の対象外である。

@@ -252,8 +252,13 @@ impl CrossRefs {
         .into_iter()
         .filter_map(|(on, flag)| on.then(|| flag.to_owned()))
         .collect();
-        for key in ["pair", "middle", "last", "range"] {
-            if let Some((0, body)) = macros.get(&format!("cref{key}conjunction")) {
+        for (key, command) in [
+            ("pair", "crefpairconjunction"),
+            ("middle", "crefmiddleconjunction"),
+            ("final", "creflastconjunction"),
+            ("range", "crefrangeconjunction"),
+        ] {
+            if let Some((0, body)) = macros.get(command) {
                 if let Some(text) = literal_conjunction(body) {
                     flags.push(format!(r#"{key}="{}""#, verbatim::quoted(&text, false)));
                 }
@@ -1240,7 +1245,7 @@ Text
         let doc = Document::parse(input, false)?;
         assert_eq!(
             doc.crossrefs.settings(&doc.macros)[0],
-            r#"\ref_style(linked=true, pair="および", middle="，", last="，および", range="から")"#
+            r#"\ref_style(linked=true, pair="および", middle="，", final="，および", range="から")"#
         );
         assert_eq!(
             doc.crossrefs.groups.values().copied().collect::<Vec<_>>(),
