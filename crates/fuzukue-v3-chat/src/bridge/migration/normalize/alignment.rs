@@ -231,6 +231,22 @@ fn columns(mut s: &str) -> Option<Vec<&str>> {
     Some(cells)
 }
 
+// The compact aligned(...) form has one pair per row. More pairs
+// still belong to one display, including empty cells between &&.
+pub(super) fn wide_aligned(source: &str) -> Option<Vec<Vec<&str>>> {
+    let inner = source.trim().strip_prefix(r"\begin{aligned}")?;
+    let (body, tail) = environments::parts(inner, "aligned")?;
+    if !tail.trim().is_empty() || body.contains(r"\tag") || body.contains(r"\label") {
+        return None;
+    }
+    let body = super::option(body)
+        .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
+        .map_or(body, |(_, rest)| rest);
+    let lines = rows(body)?;
+    let grid = lines.into_iter().map(columns).collect::<Option<Vec<_>>>()?;
+    grid.iter().any(|row| row.len() >= 4).then_some(grid)
+}
+
 // Only a top-level & rules out gather or multline. A matrix within
 // a row owns its column separators and its own row breaks.
 pub(super) fn unaligned_rows(s: &str) -> Option<Vec<&str>> {

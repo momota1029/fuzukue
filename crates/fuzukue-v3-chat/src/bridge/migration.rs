@@ -1434,11 +1434,11 @@ $\begin{Vsmallmatrix}1&2\\3&4\end{Vsmallmatrix}$
                 &[
                     "smallmatrix(a, b; c, d)",
                     r#"V=(smallmatrix(op("cos") theta"#,
-                    "lr((smallmatrix(1",
-                    "lr([smallmatrix(1",
-                    "lr(brace.l smallmatrix(1",
-                    "lr(| smallmatrix(1",
-                    "lr(|| smallmatrix(1",
+                    "psmallmatrix(1",
+                    "bsmallmatrix(1",
+                    "Bsmallmatrix(1",
+                    "vsmallmatrix(1",
+                    "Vsmallmatrix(1",
                 ],
             )?;
         }
@@ -3536,7 +3536,7 @@ $\|\|g\|_2\|_q$ と $\backwards$。
                 "bracket.l",
                 "bracket.r",
                 "bar.v.double",
-                "lr((smallmatrix(",
+                "psmallmatrix(",
                 "ならば",
                 "definition",
             ],
@@ -4190,6 +4190,70 @@ After the list.
                 "3. Third.",
             ],
         )
+    }
+
+    #[test]
+    fn wide_aligned_displays_keep_one_unnumbered_group() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "aligned displays".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        for class in ["{amsart}", "[uplatex,dvipdfmx]{jsarticle}"] {
+            let input = format!("\\documentclass{class}\n")
+                + r"\usepackage{amsmath}
+\begin{document}
+First\[
+  \begin{aligned}
+    P&=p&&\text{for }x>0\\
+    Q&=q&&\text{for }x<0
+  \end{aligned}
+\]
+\[\begin{aligned}x&=a&&b\end{aligned}\]
+\[\begin{aligned}x&=a&y&\\z&=b&w&=c\\\end{aligned}\]
+\begin{equation}\begin{aligned}p&=1&q&\end{aligned}\end{equation}
+\[\begin{aligned}u&=3\\v&=4\end{aligned}\]
+\begin{align*}
+  x&=a&y&=b\\
+  z&=c&w&=d
+\end{align*}
+\begin{equation}\label{eq:last}a=b\end{equation}
+See \eqref{eq:last}.
+\end{document}";
+            std::fs::write(project.root.join("main.tex"), input)?;
+            let (path, source, map) = project.document_draft("main.tex")?;
+            let files = project.verify_migration(&path, &source, &map)?;
+            assert_eq!(source.matches("$$:\n").count(), 4, "{source}");
+            assert!(
+                source.contains("aligned(") && source.contains("$$:eq_last"),
+                "{source}"
+            );
+            let mut composer = fuzukue_v3::layout::Composer::default();
+            let tex = String::from_utf8(composer.export("main.yu", &source, &files, "tex")?)?;
+            let stops = tex
+                .split(r"\begin{aligned}")
+                .skip(1)
+                .map(|group| {
+                    group
+                        .split_once(r"\end{aligned}")
+                        .unwrap()
+                        .0
+                        .matches('&')
+                        .count()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(stops, [6, 3, 6, 3, 2], "{tex}");
+            assert_eq!(tex.matches(r"\begin{align*}").count(), 1, "{tex}");
+            assert_eq!(tex.matches(r"\begin{equation}").count(), 2, "{tex}");
+        }
+        Ok(())
     }
 
     #[test]

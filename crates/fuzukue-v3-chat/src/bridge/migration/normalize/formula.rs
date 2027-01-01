@@ -937,7 +937,27 @@ impl Document {
         } else {
             &body
         };
-        if !self.display_rows(l, contents)? {
+        let wide = match left {
+            r"\[" | "$$" | r"\begin{equation}" => alignment::wide_aligned(contents),
+            _ => None,
+        };
+        if let Some(rows) = wide {
+            // Keep the outer tabs and row breaks visible to the TeX
+            // importer. Only the cell contents need normalization.
+            self.text.push_str(r"\begin{aligned}");
+            for (i, row) in rows.iter().enumerate() {
+                if i > 0 {
+                    self.text.push_str(r"\\");
+                }
+                for (j, cell) in row.iter().enumerate() {
+                    if j > 0 {
+                        self.text.push('&');
+                    }
+                    self.math_text(cell, 1)?;
+                }
+            }
+            self.text.push_str(r"\end{aligned}");
+        } else if !self.display_rows(l, contents)? {
             if multi {
                 self.notes.insert("複数行の式番号を確認".into());
             }
@@ -2220,18 +2240,6 @@ impl Document {
                             }
                         }
                     }
-                    // mathtools wraps an amsmath smallmatrix in a pair of
-                    // scalable fences. A style change on a normal matrix
-                    // would leave the wrong array struts in the TeX export.
-                    let small = match env {
-                        "smallmatrix" => Some(("", "")),
-                        "psmallmatrix" => Some(("lr((", "))")),
-                        "bsmallmatrix" => Some(("lr([", "])")),
-                        "Bsmallmatrix" => Some(("lr(brace.l ", " brace.r)")),
-                        "vsmallmatrix" => Some(("lr(| ", " |)")),
-                        "Vsmallmatrix" => Some(("lr(|| ", " ||)")),
-                        _ => None,
-                    };
                     let name = match env {
                         "aligned" | "split" | "align" | "align*"
                             if cmd == "begin"
@@ -2261,7 +2269,8 @@ impl Document {
                         }
                         "multlined" | "aligned" | "alignedat" | "gathered" | "split" | "align"
                         | "align*" => Some(""),
-                        _ if small.is_some() => Some("smallmatrix"),
+                        "smallmatrix" | "psmallmatrix" | "bsmallmatrix" | "Bsmallmatrix"
+                        | "vsmallmatrix" | "Vsmallmatrix" => Some(env),
                         "pmatrix" => Some("mat"),
                         "bmatrix" => Some("bmat"),
                         "Bmatrix" => Some("Bmat"),
@@ -2290,14 +2299,12 @@ impl Document {
                                     }
                                 }
                                 grid.push((name, std::mem::take(&mut parens)));
-                                let left = small.map_or("", |(left, _)| left);
-                                self.atom(&format!(" {left}{name}("));
+                                self.atom(&format!(" {name}("));
                             } else {
                                 if let Some((_, outer)) = grid.pop() {
                                     parens = outer;
                                 }
-                                let right = small.map_or("", |(_, right)| right);
-                                self.atom(&format!("){right} "));
+                                self.atom(") ");
                             }
                         }
                         s = if cmd == "begin" && env == "alignedat" {
