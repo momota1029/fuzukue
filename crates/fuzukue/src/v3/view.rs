@@ -1,8 +1,11 @@
 use super::*;
+use fuzukue_v3::layout::source_labels;
 mod chat_files;
 mod composition;
 mod editor;
+mod finder;
 pub(crate) use editor::{AutoArchive, EditorOptions, SourceJump};
+pub(crate) use finder::Navigator;
 mod tex;
 pub(crate) use tex::TexState;
 mod development;
@@ -225,8 +228,11 @@ impl Desk {
                         }
                     }
                     "l" if !this.file.is_empty() => {
-                        this.chatting = true;
-                        w.focus(&this.prompt.read(cx).focus_handle(cx), cx);
+                        if this.dialogue() {
+                            w.focus(&this.prompt.read(cx).focus_handle(cx), cx)
+                        } else {
+                            this.attach_selection(w, cx)
+                        }
                     }
                     _ => return,
                 }
@@ -915,12 +921,52 @@ impl Desk {
     }
     fn node(&self, node: &Node, cx: &Cx) -> AnyElement {
         match node {
+            Node::Text { text }
+                if self.tab_app() == "studio"
+                    && self.inbox == "notes"
+                    && text.trim() == source_labels::LEGACY_MEMO =>
+            {
+                label(tr!("nav-document-old")).into_any_element()
+            }
             Node::Text { text } => div()
                 .font_semibold()
                 .text_size(px(14.))
                 .child(text.clone())
                 .into_any_element(),
             Node::Editor { id, .. } if id == "manuscript" => self.document(cx),
+            // A legacy free-form field is still loaded and synchronized.
+            // Structured records (reading passages, answers, sources) remain editable.
+            Node::Editor {
+                id,
+                value,
+                action: Some(action),
+            } if id == "memo" && action == "edit_memo" && self.tab_app() == "studio" => {
+                let previous = self
+                    .app_inputs
+                    .get(id)
+                    .map(|e| text(e, cx))
+                    .unwrap_or_else(|| value.clone());
+                let mut area = v_flex().gap_1();
+                if !previous.trim().is_empty() {
+                    area = area
+                        .child(div().whitespace_normal().child(previous.clone()))
+                        .child(btn(
+                            "remark-legacy",
+                            tr!("nav-as-comment"),
+                            false,
+                            cx,
+                            move |s, w, cx| s.comment_record(None, previous.clone(), w, cx),
+                        ));
+                }
+                area.child(btn(
+                    "remark-new",
+                    tr!("v3-add-comment"),
+                    false,
+                    cx,
+                    |s, w, cx| s.comment_record(None, String::new(), w, cx),
+                ))
+                .into_any_element()
+            }
             Node::Editor { id, value, .. } => {
                 if let Some(e) = self.app_inputs.get(id) {
                     div()
@@ -1019,7 +1065,12 @@ impl Desk {
                     "review" => icon!("file-diff"),
                     _ => icon!("file-pen-line"),
                 };
-                Some((id.as_str(), title.as_str(), pic))
+                let title = if id == "notes" && self.tab_app() == "studio" {
+                    tr!("nav-proofreading")
+                } else {
+                    title.as_str()
+                };
+                Some((id.as_str(), title, pic))
             } else {
                 None
             }
@@ -1389,7 +1440,11 @@ impl Desk {
             .h(relative(1.))
             .bordered(false)
             .aria_label("Yumark")
-            .readonly(!self.conflicts.is_empty() || self.known.source.is_empty());
+            .readonly(
+                !self.conflicts.is_empty()
+                    || self.known.source.is_empty()
+                    || (!code_visible && self.navigator.reading()),
+            );
         let panes = h_flex().size_full().relative().min_w_0().min_h_0().child(
             div()
                 .h_full()
@@ -1451,7 +1506,17 @@ impl Desk {
                 .child(self.paper.clone()),
         );
         let handle = self.paper.read(cx).scroll_handle();
-        let panes = panes.when(!repair, |panes| panes.child(scroll::frame(canvas, handle)));
+        let panes = panes.when(!repair, |panes| {
+            panes.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .child(self.nav_bar(cx))
+                    .child(self.dock_center(scroll::frame(canvas, handle).into_any_element(), cx)),
+            )
+        });
         self.with_diagnostics(panes, cx)
     }
     fn approve(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -2282,6 +2347,13 @@ impl Desk {
                             cx,
                             |s, w, cx| s.start_note(w, cx),
                         ))
+                        .child(btn(
+                            "selection-ask",
+                            tr!("nav-ask-selection"),
+                            false,
+                            cx,
+                            Self::attach_selection,
+                        ))
                     },
                 )
                 .when(self.panes.paper() && insert && !slides, |d| {
@@ -2418,6 +2490,7 @@ impl Desk {
                 .px(px(20.))
                 .pb_2()
                 .gap_1()
+                .children(self.target_chip(cx))
                 .when_some(notice, |d, text| d.child(label(text).whitespace_normal()))
                 .when(loading, |d| d.child(label(tr!("v3-loading-attachments"))))
                 .when(!files.is_empty(), |d| {
@@ -2582,9 +2655,7 @@ impl Desk {
             d = d
                 .cursor_pointer()
                 .on_click(cx.listener(|s, _, w, cx| {
-                    s.chatting = true;
-                    w.focus(&s.prompt.read(cx).focus_handle(cx), cx);
-                    cx.notify()
+                    s.attach_selection(w, cx);
                 }))
                 .child(
                     h_flex()
@@ -2598,6 +2669,9 @@ impl Desk {
                             tr!("v3-resume")
                         })
                         .child(div().flex_1())
+                        .when(self.paper.read(cx).selected_text(cx).is_some(), |r| {
+                            r.child(label(tr!("nav-prompt-scope")))
+                        })
                         .child(label("Ctrl + L"))
                         .child(icon!("chevron-up")),
                 );
@@ -2795,6 +2869,7 @@ impl Render for Desk {
         if self.prompt.read(cx).focus_handle(cx).is_focused(w) && !self.special() {
             self.chatting = true
         }
+        let docked = self.prepare_columns(w, cx);
         let content = if self.settings {
             let mut panel = v_flex()
                 .size_full()
@@ -2977,7 +3052,7 @@ impl Render for Desk {
             if show_sent {
                 self.sent_turn = None;
             }
-            conversation::conversation(
+            let conversation = conversation::conversation(
                 &key,
                 history,
                 show_sent,
@@ -2986,13 +3061,41 @@ impl Render for Desk {
                 (history.is_empty() && self.guide_actions_enabled())
                     .then(|| self.guide_shortcuts(cx)),
                 if self.archive.is_none() {
+                    Some(Self::reuse_reply)
+                } else {
+                    None
+                },
+                if self.archive.is_none() {
                     Some(Self::show_proposal)
                 } else {
                     None
                 },
                 w,
                 cx,
-            )
+            );
+            if docked && f32::from(w.viewport_size().height) >= 640. {
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.workspace(cx)),
+                    )
+                    .child(
+                        div()
+                            .h(relative(0.32))
+                            .min_h_0()
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .child(conversation),
+                    )
+                    .into_any_element()
+            } else {
+                conversation
+            }
         } else {
             self.workspace(cx)
         };
@@ -3055,7 +3158,7 @@ impl Render for Desk {
                     .child(self.composer(cx))
                 },
             );
-        let (left, right) = self.layout.widths(w);
+        let (left, right) = self.column_widths(docked, w);
         v_flex()
             .id("v3-desk")
             .size_full()
@@ -3080,11 +3183,25 @@ impl Render for Desk {
                     .min_h_0()
                     .w_full()
                     .relative()
-                    .child(self.rail(left, cx))
+                    .when(left > 0., |row| {
+                        row.child(if docked {
+                            self.dock_side(0, left, w, cx)
+                        } else {
+                            self.rail(left, cx)
+                        })
+                    })
                     .child(center)
-                    .child(self.inbox(right, w, cx))
-                    .child(layout::handle(true, left, cx))
-                    .child(layout::handle(false, right, cx))
+                    .when(right > 0., |row| {
+                        row.child(if docked {
+                            self.dock_side(1, right, w, cx)
+                        } else {
+                            self.inbox(right, w, cx)
+                        })
+                    })
+                    .when(left > 0., |row| row.child(layout::handle(true, left, cx)))
+                    .when(right > 0., |row| {
+                        row.child(layout::handle(false, right, cx))
+                    })
                     .when(self.layout.dragging(), |d| d.child(layout::capture(cx))),
             )
     }

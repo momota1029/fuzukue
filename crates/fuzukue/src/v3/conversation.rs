@@ -32,6 +32,7 @@ pub fn conversation<T: 'static>(
     demo: bool,
     app: &str,
     shortcuts: Option<AnyElement>,
+    quote: Option<fn(&mut T, String, &mut Window, &mut Context<T>)>,
     proposal: Option<fn(&mut T, String, Option<usize>, &mut Window, &mut Context<T>)>,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -252,7 +253,18 @@ pub fn conversation<T: 'static>(
             }
         }
         if !reply.is_empty() {
-            entry = entry.child(header(turn, reply));
+            let mut controls = header(turn, reply);
+            if let Some(save) = quote.filter(|_| !turn.phase.active()) {
+                let id = turn.id.clone();
+                controls = controls.child(
+                    Button::new(format!("remark-{id}"))
+                        .label(tr!("nav-reply-quote"))
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |s, _, w, cx| save(s, id.clone(), w, cx))),
+                );
+            }
+            entry = entry.child(controls);
         }
         entries.push(rows.row(entry));
     }

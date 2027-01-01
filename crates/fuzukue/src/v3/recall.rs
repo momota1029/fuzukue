@@ -7,7 +7,7 @@ use gpui_kit::{
     component::{
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        input::{Input, InputEvent, InputState},
         v_flex,
     },
     div,
@@ -43,6 +43,7 @@ fn label(file: Option<&str>) -> String {
 enum Request {
     Search(String),
     Read(String),
+    #[cfg(test)]
     Save(String, String),
 }
 
@@ -51,12 +52,13 @@ enum Reply {
     Detail {
         caption: String,
         text: String,
+        #[cfg(test)]
         saved: bool,
     },
 }
 
 fn execute(home: &Path, request: Request) -> anyhow::Result<Reply> {
-    let (id, saved) = match request {
+    let (id, _saved) = match request {
         Request::Search(query) => {
             let mut value = memory::call(
                 home,
@@ -67,6 +69,7 @@ fn execute(home: &Path, request: Request) -> anyhow::Result<Reply> {
             )?));
         }
         Request::Read(id) => (id, false),
+        #[cfg(test)]
         Request::Save(title, body) => {
             let value = memory::call(
                 home,
@@ -107,13 +110,13 @@ fn execute(home: &Path, request: Request) -> anyhow::Result<Reply> {
     Ok(Reply::Detail {
         caption,
         text,
-        saved,
+        #[cfg(test)]
+        saved: _saved,
     })
 }
 
 enum Mode {
     Find,
-    Compose,
     Detail {
         caption: String,
         text: SharedString,
@@ -124,8 +127,6 @@ enum Mode {
 pub struct Recall {
     home: PathBuf,
     query: Entity<InputState>,
-    title: Entity<InputState>,
-    body: Entity<TextareaState>,
     mode: Mode,
     results: Option<Vec<Hit>>,
     busy: bool,
@@ -149,8 +150,6 @@ fn primary(id: &'static str, label: &'static str, cx: &App) -> Button {
 impl Recall {
     pub fn new(home: PathBuf, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-search-all")));
-        let title = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-optional-title")));
-        let body = cx.new(|cx| TextareaState::new(w, cx).placeholder(tr!("v3-remember")));
         cx.subscribe_in(&query, w, |this, _, event, w, cx| match event {
             InputEvent::PressEnter { .. } if matches!(this.mode, Mode::Find) => this.search(w, cx),
             InputEvent::Change => {
@@ -161,23 +160,9 @@ impl Recall {
             _ => {}
         })
         .detach();
-        cx.subscribe(&title, |_, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify()
-            }
-        })
-        .detach();
-        cx.subscribe(&body, |_, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify()
-            }
-        })
-        .detach();
         Self {
             home,
             query,
-            title,
-            body,
             mode: Mode::Find,
             results: None,
             busy: false,
@@ -202,22 +187,11 @@ impl Recall {
         let home = self.home.clone();
         cx.spawn_in(w, async move |view, cx| {
             let result = smol::unblock(move || execute(&home, request)).await;
-            let _ = view.update_in(cx, |this, w, cx| {
+            let _ = view.update_in(cx, |this, _, cx| {
                 this.busy = false;
                 match result {
                     Ok(Reply::Results(items)) => this.results = Some(items),
-                    Ok(Reply::Detail {
-                        mut caption,
-                        text,
-                        saved,
-                    }) => {
-                        if saved {
-                            caption = tr!("v3-memo-saved").into();
-                            this.title
-                                .update(cx, |input, cx| input.set_value("", w, cx));
-                            this.body.update(cx, |input, cx| input.set_value("", w, cx));
-                            this.results = None;
-                        }
+                    Ok(Reply::Detail { caption, text, .. }) => {
                         this.mode = Mode::Detail {
                             caption,
                             text: text.into(),
@@ -316,48 +290,10 @@ impl Recall {
             .child(list)
             .into_any_element()
     }
-
-    fn compose(&self, cx: &mut Context<Self>) -> AnyElement {
-        let body = self.body.read(cx).value();
-        let too_long = body.len() > 16384 || self.title.read(cx).value().len() > 256;
-        let notice = tr!("v3-memo-sync");
-        let limit = tr!("v3-memo-limit");
-        let save = primary("v3-recall-save", tr!("v3-save-memo"), cx)
-            .disabled(self.busy || body.trim().is_empty() || too_long)
-            .on_click(cx.listener(|this, _, w, cx| {
-                let title = this.title.read(cx).value().to_string();
-                let body = this.body.read(cx).value().to_string();
-                this.start(Request::Save(title, body), w, cx)
-            }));
-        v_flex()
-            .id("v3-recall-compose")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_3()
-            .child(div().flex_none().text_color(rgb(MUTED)).child(notice))
-            .child(
-                Input::new(&self.title)
-                    .id("v3-recall-title")
-                    .aria_label(tr!("v3-memo-title"))
-                    .disabled(self.busy)
-                    .h(px(34.)),
-            )
-            .child(
-                div().id("v3-recall-body").flex_1().min_h(px(100.)).child(
-                    Textarea::new(&self.body)
-                        .aria_label(tr!("v3-memo-text"))
-                        .disabled(self.busy)
-                        .h_full(),
-                ),
-            )
-            .when(too_long, |d| {
-                d.child(div().flex_none().text_color(rgb(0xa2372b)).child(limit))
-            })
-            .child(save)
-            .into_any_element()
-    }
 }
+
+pub struct Quote(pub String);
+impl gpui_kit::EventEmitter<Quote> for Recall {}
 
 impl Render for Recall {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -377,33 +313,14 @@ impl Render for Recall {
         }
         let content = match &self.mode {
             Mode::Find => {
-                let draft = !self.title.read(cx).value().is_empty()
-                    || !self.body.read(cx).value().is_empty();
-                header = header
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_semibold()
-                            .child(tr!("v3-memory")),
-                    )
-                    .child(
-                        Button::new("v3-recall-new")
-                            .ghost()
-                            .disabled(self.busy)
-                            .label(if draft {
-                                tr!("v3-memo-more")
-                            } else {
-                                tr!("v3-add-memo")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = Mode::Compose;
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    );
+                header = header.child(
+                    div()
+                        .text_size(px(16.))
+                        .font_semibold()
+                        .child(tr!("v3-memory")),
+                );
                 self.find(cx)
             }
-            Mode::Compose => self.compose(cx),
             Mode::Detail {
                 caption,
                 text,
@@ -422,6 +339,16 @@ impl Render for Recall {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                                 *copied = true;
                                 cx.notify();
+                            }
+                        })),
+                );
+                header = header.child(
+                    Button::new("v3-use-record")
+                        .ghost()
+                        .label(tr!("v3-cite-comment"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Mode::Detail { text, .. } = &this.mode {
+                                cx.emit(Quote(text.to_string()))
                             }
                         })),
                 );

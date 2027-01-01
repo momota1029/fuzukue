@@ -57,6 +57,8 @@ struct Accepted {
 
 #[derive(Default)]
 pub(super) struct Features {
+    pub links: Vec<super::links::Link>,
+    pub relations: super::relations::Relations,
     pub place: bool,
     pub revision: u64,
 }
@@ -113,6 +115,9 @@ impl Slides {
 impl Page {
     pub(super) fn insertion(&self) -> Option<usize> {
         self.at_step(self.index)
+    }
+    pub(crate) fn reference_frame(self) -> (u64, Arc<gpui_kit::RenderImage>) {
+        (self.features.revision, self.raster.image)
     }
     pub(super) fn after_slide(&self) -> Option<(usize, usize)> {
         let last = self.slides.final_step(self.index);
@@ -252,6 +257,9 @@ impl Canvas {
             .context("Missing preview metadata")?;
         let book = &accepted.book;
         ensure!(page < book.count, "Invalid paper page index");
+        let relations =
+            super::relations::Relations::read(&frame, page, book.count, book.width, book.height);
+        let links = super::links::collect(&frame, page, book.count, book.width, book.height);
         self.images.update(images);
         let pixels = self
             .state
@@ -276,6 +284,8 @@ impl Canvas {
             commands,
             source,
             features: Features {
+                links,
+                relations,
                 revision,
                 place: !book.slides.0.is_empty(),
             },

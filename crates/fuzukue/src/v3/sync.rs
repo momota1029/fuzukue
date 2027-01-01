@@ -310,6 +310,9 @@ fn exchange(
 
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.foreground && !is_dialogue(&self.file) && !self.file.is_empty() {
+            self.refresh_comments(w, cx)
+        }
         self.poll_office(w, cx);
         let roots_version = roots::version();
         let roots_changed = self.tabs.roots_version != roots_version;
@@ -713,6 +716,7 @@ impl Desk {
                                         if permission.is_some_and(|p| p.automatic()) {
                                             this.automatic_turns.insert(id.clone());
                                         }
+                                        let direct = this.comments.accepted(&id, &id);
                                         this.sent_turn = Some(id);
                                         this.supplements.remove(&key);
                                         this.uploads.accept(&key, &attachments);
@@ -729,10 +733,8 @@ impl Desk {
                                             this.last_list =
                                                 Instant::now() - Duration::from_secs(5);
                                         }
-                                        if this.prompt.read(cx).text() == message.as_str()
-                                            && !w.has_marked_text(cx)
-                                        {
-                                            this.prompt.update(cx, |e, cx| e.set_value("", w, cx));
+                                        if !direct {
+                                            this.clear_targeted(&message, w, cx)
                                         }
                                     }
                                     (Operation::Stop(_), Reply::Accepted) => {
@@ -999,6 +1001,7 @@ impl Desk {
             Neighbour(paper::Page),
         }
         let Some((revision, index, width, resize)) = self.paper.read(cx).page_job() else {
+            self.load_reference_page(w, cx);
             return;
         };
         let Some(mut renderer) = self.render.take() else {
@@ -1131,6 +1134,8 @@ impl Desk {
                                 p.follow_edit();
                             }
                         });
+                        let index = this.render.as_ref().unwrap().index.clone();
+                        this.install_navigation(index, w, cx);
                         if let Some(index) = destination.filter(|_| follow) {
                             this.go_page(index, w, cx);
                         }

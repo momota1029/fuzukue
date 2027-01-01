@@ -50,6 +50,12 @@ pub enum Action {
     SwitchPage(usize),
     /// An already rendered page became active. Nothing needs rebuilding.
     Visible(usize),
+    /// Cancel a pending cursor reveal when the reader follows a link.
+    FollowedLink,
+    Comments,
+    Scrolled,
+    Inspect(fuzukue_v3::PreviewSite, bool),
+    Alongside(fuzukue_v3::PreviewSite),
 }
 
 pub struct Paper {
@@ -58,6 +64,12 @@ pub struct Paper {
     input: Entity<EditorState>,
     page: Option<Page>,
     stack: stack::Stack,
+    index: std::sync::Arc<crate::waypoints::Index>,
+    writing: bool,
+    no_hover: bool,
+    reading: crate::waypoints::Columns,
+    marks: Vec<Range<usize>>,
+    revealed: std::collections::HashSet<usize>,
     generation: u64,
     // A press on a drawing starts a possible drag. It must not invalidate
     // the same sheet's second press before the next frame is painted.
@@ -237,6 +249,12 @@ impl Paper {
             input,
             page: None,
             stack: Default::default(),
+            index: Default::default(),
+            writing: false,
+            no_hover: false,
+            reading: Default::default(),
+            marks: Vec::new(),
+            revealed: Default::default(),
             generation: 0,
             drag_id: 0,
             local: None,
@@ -352,7 +370,7 @@ impl Paper {
     }
 
     fn follow_spelling(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.motion.active {
+        if !self.motion.active || (!self.writing && !self.index.rows.is_empty()) {
             self.close_spelling(cx);
             return false;
         }
@@ -647,6 +665,7 @@ impl Paper {
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.motion = Motion::default();
         self.stack.clear(cx);
+        self.index = Default::default();
         self.scroll.set_offset(Default::default());
         self.discard_page(window, cx);
     }
@@ -1042,9 +1061,17 @@ impl Paper {
         if self.drag.is_some() || window.has_marked_text(cx) || self.sites(cx).is_none() {
             return;
         }
+        let point = fraction(event.position, bounds);
+        if let Some(page) = &self.page {
+            if self.follow_link(page.index, point, event, window, cx) {
+                return;
+            }
+        }
+        if !self.writing && !self.index.rows.is_empty() {
+            return;
+        }
         self.stack.visit = None;
         self.stack.screen = None;
-        let point = fraction(event.position, bounds);
         if event.click_count == 1 || event.modifiers.shift {
             self.first_press = None;
         }
@@ -1310,6 +1337,7 @@ impl Paper {
             .shadow_sm()
             .child(
                 img(image.clone())
+                    .grayscale(self.reading.style == 6 && !self.writing)
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -1323,6 +1351,14 @@ impl Paper {
         };
         let generation = self.generation;
         let area = Area::default();
+        if self.links_ready(cx) {
+            sheet = sheet.children(page.features.relations.cursors(
+                &page.features.links,
+                page.width_pt,
+                page.height_pt,
+                (!self.no_hover).then_some(&self.index),
+            ));
+        }
         let press = area.clone();
         let record = area.clone();
         sheet = sheet

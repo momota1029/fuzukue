@@ -74,6 +74,7 @@ mod recall;
 mod steer;
 mod sync;
 mod view;
+mod waypoints;
 mod workspace;
 use anyhow::{bail, Context as _, Result};
 use engine::{AppEngine, Frame, Node, Renderer};
@@ -313,6 +314,7 @@ struct Desk {
     file: String,
     known: Known,
     base: String,
+    previous_source: Option<String>,
     saved_text: compared::Compared,
     inputs: Files,
     chat: Vec<Turn>,
@@ -332,6 +334,7 @@ struct Desk {
     memory_status: String,
     recall: Option<(PathBuf, Entity<recall::Recall>)>,
     paper: Entity<paper::Paper>,
+    navigator: view::Navigator,
     app_inputs: HashMap<String, Input>,
     frame: Frame,
     app_state: Vec<String>,
@@ -487,10 +490,19 @@ impl Desk {
         .detach();
         cx.subscribe_in(&paper, w, |this, _, event: &paper::Action, w, cx| {
             match event.clone() {
+                paper::Action::Comments => this.open_comments(cx),
+                paper::Action::Scrolled => this.reading_scrolled(),
                 paper::Action::OpenSource => this.panes = view::Panes::Both,
                 paper::Action::Drawing(range) => this.open_drawing(Some(range), w, cx),
                 paper::Action::SwitchPage(i) => this.go_page(i, w, cx),
                 paper::Action::Visible(i) => this.page = i,
+                paper::Action::Alongside(site) => this.open_alongside(site, w, cx),
+                paper::Action::Inspect(site, write) => this.inspect_reference(site, write, w, cx),
+                paper::Action::FollowedLink => {
+                    this.record_route(cx);
+                    this.source_jump = None;
+                    this.draw_nearby(w, cx);
+                }
                 paper::Action::Drop { path, x, y, at } => this.drop_image(path, (x, y), at, w, cx),
             }
             cx.notify();
@@ -498,8 +510,15 @@ impl Desk {
         .detach();
         // Inactive endpoints only list tabs. Start the local memory replica
         // when a tab on this server first enters the foreground.
+        #[cfg(test)]
+        let isolated = workspace.upgrade().is_none();
+        #[cfg(not(test))]
+        let isolated = false;
         let mut first_visit = true;
         cx.spawn_in(w, async move |entity, cx| loop {
+            if isolated {
+                break;
+            }
             if entity
                 .update_in(cx, |this, w, cx| {
                     if first_visit && this.foreground {
@@ -548,6 +567,7 @@ impl Desk {
             rename: None,
             known: Default::default(),
             base: String::new(),
+            previous_source: None,
             saved_text: Default::default(),
             market: None,
             submission: None,
@@ -566,6 +586,7 @@ impl Desk {
             language,
             prompt,
             paper,
+            navigator: Default::default(),
             app_inputs: Default::default(),
             frame: Default::default(),
             app_state: vec![],
@@ -649,12 +670,35 @@ impl Desk {
                     let current = match count {
                         Ok((home, n)) => {
                             if s.recall.as_ref().is_none_or(|(dir, _)| dir != &home) {
-                                s.comments
-                                    .bind(&s.config.profile, &home, &s.room_key(), false);
-                                s.recall = Some((
-                                    home.clone(),
-                                    cx.new(|cx| recall::Recall::new(home, w, cx)),
-                                ));
+                                s.comments.bind_document(
+                                    &s.config.profile,
+                                    &home,
+                                    &s.file,
+                                    &s.room_key(),
+                                    false,
+                                );
+                                let recall = cx.new(|cx| recall::Recall::new(home.clone(), w, cx));
+                                cx.subscribe_in(
+                                    &recall,
+                                    w,
+                                    |s, entity, q: &recall::Quote, w, cx| {
+                                        if w.has_marked_text(cx)
+                                            || !s.recall.as_ref().is_some_and(|(_, r)| {
+                                                r.entity_id() == entity.entity_id()
+                                            })
+                                        {
+                                            return;
+                                        }
+                                        s.settings = false;
+                                        if is_dialogue(&s.file) {
+                                            s.compose_request(&q.0, w, cx)
+                                        } else if !s.file.is_empty() {
+                                            s.comment_record(None, q.0.clone(), w, cx)
+                                        }
+                                    },
+                                )
+                                .detach();
+                                s.recall = Some((home, recall));
                                 cx.notify();
                             }
                             tr!("v3-memory-count", n = n)
@@ -691,8 +735,12 @@ impl Desk {
     }
 
     fn can_close(&mut self, cx: &mut Cx) -> bool {
+        if self.reading_pending(cx) {
+            self.show_reading_note(cx);
+            return false;
+        }
         if self.comments.pending(cx) {
-            self.inbox = "@comments".into();
+            self.open_comments(cx);
             self.status = tr!("v3-save-note").into();
             cx.notify();
             return false;
@@ -738,6 +786,11 @@ impl Desk {
     }
     fn set_base(&mut self, source: String) {
         self.saved_text.clear();
+        if source.is_empty() || self.base.is_empty() {
+            self.previous_source = None;
+        } else if source != self.base {
+            self.previous_source = Some(std::mem::take(&mut self.base));
+        }
         self.base = source;
     }
     fn room_key(&self) -> String {
@@ -753,8 +806,12 @@ impl Desk {
     }
 
     fn switch(&mut self, file: String, app: usize, w: &mut Window, cx: &mut Cx) {
+        if self.reading_pending(cx) {
+            self.show_reading_note(cx);
+            return;
+        }
         if self.comments.pending(cx) {
-            self.inbox = "@comments".into();
+            self.open_comments(cx);
             self.status = tr!("v3-save-note").into();
             cx.notify();
             return;
@@ -793,6 +850,7 @@ impl Desk {
             cx.notify();
             return;
         }
+        self.remember_reading(cx);
         let changed_app = self.active != app;
         self.drafts
             .insert(self.room_key(), self.prompt.read(cx).text().to_string());
@@ -837,9 +895,16 @@ impl Desk {
         self.previous = None;
         self.comments = view::Comments::default();
         if let Some((home, _)) = &self.recall {
-            self.comments
-                .bind(&self.config.profile, home, &self.key_for(&file, app), false);
+            self.comments.bind_document(
+                &self.config.profile,
+                home,
+                &file,
+                &self.key_for(&file, app),
+                false,
+            );
         }
+        self.release_reference(cx);
+        self.navigator.clear_document();
         self.file = file;
         self.status.clear();
         self.apps_open = false;
@@ -1038,6 +1103,32 @@ impl Desk {
         self.submission = Some(form)
     }
     fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
+        let raw = self.prompt.read(cx).text().to_string();
+        if w.has_marked_text(cx) {
+            return;
+        }
+        let message = match self.targeted_message(&raw, cx) {
+            Ok(m) => m,
+            Err(e) => {
+                self.status = e.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        self.dispatch_message(message, None, false, w, cx);
+    }
+    fn dispatch_message(
+        &mut self,
+        message: String,
+        comment: Option<String>,
+        readonly: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if w.has_marked_text(cx) {
+            return;
+        }
+
         if self.writing_cards.is_some() || self.archive.is_some() {
             return;
         }
@@ -1046,12 +1137,13 @@ impl Desk {
             cx.notify();
             return;
         }
-        let message = self.prompt.read(cx).text().to_string();
-        if self.open_from_prompt(&message, w, cx) {
+        if comment.is_none()
+            && self.open_from_prompt(&message, w, cx)
+        {
             return;
         }
         if self.supplement_target().is_some() || self.supplement_sending() {
-            self.send_supplement(w, cx);
+            self.send_supplement(message, comment, w, cx);
             return;
         }
         if !self.online || self.known.source.is_empty() || self.pending.is_some() || self.sending {
@@ -1121,7 +1213,11 @@ impl Desk {
             } else {
                 Default::default()
             };
-            let mut permission = self.chat_permission();
+            let mut permission = if readonly {
+                Some(fuzukue_v3::PermissionMode::Plan)
+            } else {
+                self.chat_permission()
+            };
             let text_only = dedicated && agents.as_ref().is_some_and(|run| run.workers == 0);
             if text_only && permission != Some(fuzukue_v3::PermissionMode::Plan) {
                 permission = Some(fuzukue_v3::PermissionMode::Confirm);
@@ -1194,7 +1290,7 @@ impl Desk {
                     Some(self.apps[self.active].source.clone())
                 },
                 selected,
-                id: format!("{:032x}", rand::random::<u128>()),
+                id: comment.unwrap_or_else(|| format!("{:032x}", rand::random::<u128>())),
             };
             if dedicated && !text_only {
                 self.inbox = "todo".into();

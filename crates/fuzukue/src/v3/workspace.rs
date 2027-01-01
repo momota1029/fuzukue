@@ -219,7 +219,11 @@ impl Workspace {
     }
 
     fn can_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.saved(w, cx) && self.update_on_close(w, cx)
+        if !self.saved(w, cx) {
+            return false;
+        }
+        self.desks[self.active].update(cx, |s, cx| s.remember_reading(cx));
+        self.update_on_close(w, cx)
     }
     pub(super) fn saved(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if w.has_marked_text(cx) || self.desks[self.active].read(cx).paper.read(cx).composing() {

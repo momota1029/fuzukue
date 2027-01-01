@@ -55,7 +55,20 @@ impl Desk {
         self.ask(w, cx);
     }
 
-    pub(super) fn send_supplement(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn comment_queued(&self, key: &str) -> bool {
+        matches!(self.pending.as_ref(),Some(sync::Operation::Ask{id,..}) if id==key)
+            || self
+                .supplements
+                .get(&self.room_key())
+                .is_some_and(|p| p.id == key)
+    }
+    pub(super) fn send_supplement(
+        &mut self,
+        message: String,
+        comment: Option<String>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if w.has_marked_text(cx) || self.supplement_sending() {
             return;
         }
@@ -63,7 +76,7 @@ impl Desk {
         let Some(turn) = self.supplement_target().map(str::to_owned) else {
             return;
         };
-        let message = self.prompt.read(cx).text().to_string();
+
         if !self.online
             || !self.accepts_supplement()
             || self.uploads.loading(&room)
@@ -84,7 +97,14 @@ impl Desk {
             .get(&room)
             .filter(|s| s.turn == turn && s.message == message && s.attachments == attachments)
             .map(|s| s.id.clone())
-            .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
+            .unwrap_or_else(|| {
+                comment
+                    .clone()
+                    .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()))
+            });
+        if let Some(key) = comment {
+            self.comments.rekey(&key, &id)
+        }
         let endpoint = self.config.endpoint.clone();
         let request = Request::Steer {
             file: self.file.clone(),
@@ -151,8 +171,8 @@ impl Desk {
                 self.uploads.close_preview();
                 self.inbox = "@files".into();
             }
-            if !w.has_marked_text(cx) && self.prompt.read(cx).text() == p.message.as_str() {
-                self.prompt.update(cx, |e, cx| e.set_value("", w, cx));
+            if !self.comments.accepted(&p.id, &p.turn) {
+                self.clear_targeted(&p.message, w, cx)
             }
         } else if self.drafts.get(room) == Some(&p.message) {
             self.drafts.remove(room);

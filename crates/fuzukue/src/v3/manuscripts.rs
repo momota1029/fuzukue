@@ -220,7 +220,8 @@ impl Desk {
                         }
                         s.uploads.rename(&before, &key);
                         if let Some((home, _)) = &s.recall {
-                            s.comments.bind(&s.config.profile, home, &key, true);
+                            s.comments
+                                .bind_document(&s.config.profile, home, &file, &key, true);
                         }
                         s.tabs.rename(&old, &file);
                         s.tabs.activate(&s.apps[s.active].key, &file);

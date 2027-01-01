@@ -10,7 +10,7 @@ mod insert;
 mod syntax;
 #[cfg(test)]
 mod tests;
-pub(super) use syntax::inside_code_fence;
+pub(super) use syntax::{inside_code_fence, paper_headings};
 use syntax::Header;
 
 pub(super) fn is_article(source: &str) -> bool {

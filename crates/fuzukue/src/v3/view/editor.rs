@@ -62,6 +62,7 @@ pub(crate) struct SourceJump {
     offset: usize,
     pub explicit: bool,
     retried: bool,
+    heading: bool,
 }
 
 impl Desk {
@@ -214,6 +215,22 @@ impl Desk {
             offset: self.source.read(cx).cursor(),
             explicit,
             retried: false,
+            heading: false,
+        });
+        self.next_sync = Instant::now();
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_heading(&mut self, offset: usize, w: &mut Window, cx: &mut Cx) {
+        if !self.panes.paper() || w.has_marked_text(cx) || self.paper.read(cx).composing() {
+            return;
+        }
+        self.paper.update(cx, |p, cx| p.focus_source(cx));
+        self.source_jump = Some(SourceJump {
+            offset,
+            explicit: true,
+            heading: true,
+            retried: false,
         });
         self.next_sync = Instant::now();
         cx.notify();
@@ -272,8 +289,13 @@ impl Desk {
                 }
                 if let Ok(Some(site)) = location {
                     if site.valid(s.pages)
-                        && s.paper
-                            .update(cx, |p, cx| p.reveal(site, job.explicit, w, cx))
+                        && s.paper.update(cx, |p, cx| {
+                            if job.heading {
+                                p.reveal_heading(site, w, cx)
+                            } else {
+                                p.reveal(site, job.explicit, w, cx)
+                            }
+                        })
                     {
                         s.page = site.page;
                         s.draw_nearby(w, cx);
