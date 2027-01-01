@@ -2220,6 +2220,18 @@ impl Document {
                             }
                         }
                     }
+                    // mathtools wraps an amsmath smallmatrix in a pair of
+                    // scalable fences. A style change on a normal matrix
+                    // would leave the wrong array struts in the TeX export.
+                    let small = match env {
+                        "smallmatrix" => Some(("", "")),
+                        "psmallmatrix" => Some(("lr((", "))")),
+                        "bsmallmatrix" => Some(("lr([", "])")),
+                        "Bsmallmatrix" => Some(("lr(brace.l ", " brace.r)")),
+                        "vsmallmatrix" => Some(("lr(| ", " |)")),
+                        "Vsmallmatrix" => Some(("lr(|| ", " ||)")),
+                        _ => None,
+                    };
                     let name = match env {
                         "aligned" | "split" | "align" | "align*"
                             if cmd == "begin"
@@ -2249,12 +2261,13 @@ impl Document {
                         }
                         "multlined" | "aligned" | "alignedat" | "gathered" | "split" | "align"
                         | "align*" => Some(""),
-                        "pmatrix" | "psmallmatrix" => Some("mat"),
-                        "bmatrix" | "bsmallmatrix" => Some("bmat"),
-                        "Bmatrix" | "Bsmallmatrix" => Some("Bmat"),
-                        "vmatrix" | "vsmallmatrix" => Some("vmat"),
-                        "Vmatrix" | "Vsmallmatrix" => Some("Vmat"),
-                        "smallmatrix" | "matrix" => Some("matrix"),
+                        _ if small.is_some() => Some("smallmatrix"),
+                        "pmatrix" => Some("mat"),
+                        "bmatrix" => Some("bmat"),
+                        "Bmatrix" => Some("Bmat"),
+                        "vmatrix" => Some("vmat"),
+                        "Vmatrix" => Some("Vmat"),
+                        "matrix" => Some("matrix"),
                         "cases" => Some("cases"),
                         _ => None,
                     };
@@ -2277,18 +2290,14 @@ impl Document {
                                     }
                                 }
                                 grid.push((name, std::mem::take(&mut parens)));
-                                if env.ends_with("smallmatrix") && self.layout.js.is_some() {
-                                    self.atom(" script(");
-                                }
-                                self.atom(&format!(" {name}("));
+                                let left = small.map_or("", |(left, _)| left);
+                                self.atom(&format!(" {left}{name}("));
                             } else {
                                 if let Some((_, outer)) = grid.pop() {
                                     parens = outer;
                                 }
-                                self.atom(") ");
-                                if env.ends_with("smallmatrix") && self.layout.js.is_some() {
-                                    self.atom(") ");
-                                }
+                                let right = small.map_or("", |(_, right)| right);
+                                self.atom(&format!("){right} "));
                             }
                         }
                         s = if cmd == "begin" && env == "alignedat" {

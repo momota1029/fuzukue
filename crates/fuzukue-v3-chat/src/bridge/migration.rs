@@ -1415,6 +1415,37 @@ English
     }
 
     #[test]
+    fn smallmatrix_keeps_its_own_metrics_and_outer_fences() -> Result<()> {
+        for class in ["{amsart}", "[uplatex,dvipdfmx]{jsarticle}"] {
+            let input = format!("\\documentclass{class}\n")
+                + r"\usepackage{mathtools}
+\begin{document}
+$U=\begin{smallmatrix}a&b\\c&d\end{smallmatrix}$
+$V=\left(\begin{smallmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{smallmatrix}\right)$
+
+$\begin{psmallmatrix}1&2\\3&4\end{psmallmatrix}$
+$\begin{bsmallmatrix}1&2\\3&4\end{bsmallmatrix}$
+$\begin{Bsmallmatrix}1&2\\3&4\end{Bsmallmatrix}$
+$\begin{vsmallmatrix}1&2\\3&4\end{vsmallmatrix}$
+$\begin{Vsmallmatrix}1&2\\3&4\end{Vsmallmatrix}$
+\end{document}";
+            verify_layout_fixture(
+                &input,
+                &[
+                    "smallmatrix(a, b; c, d)",
+                    r#"V=(smallmatrix(op("cos") theta"#,
+                    "lr((smallmatrix(1",
+                    "lr([smallmatrix(1",
+                    "lr(brace.l smallmatrix(1",
+                    "lr(| smallmatrix(1",
+                    "lr(|| smallmatrix(1",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn book_parts_keep_their_labels_and_date_lines() -> Result<()> {
         verify_layout_pages(
             r"\documentclass[uplatex,dvipdfmx,a4paper,11pt,openany]{jsbook}
@@ -3505,7 +3536,7 @@ $\|\|g\|_2\|_q$ と $\backwards$。
                 "bracket.l",
                 "bracket.r",
                 "bar.v.double",
-                "script(",
+                "lr((smallmatrix(",
                 "ならば",
                 "definition",
             ],
@@ -7005,7 +7036,7 @@ c &=& d
             r#"op("X-1")"#,
             r#"op("w-lim")"#,
             "subset.neq",
-            "matrix(\n        1, 2;\n        3, 4\n    )",
+            "smallmatrix(\n        1, 2;\n        3, 4\n    )",
             "substack(",
             "root(n, x_i)",
             "frac(1,2)_3",
