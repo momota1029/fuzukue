@@ -5895,6 +5895,35 @@ The last paragraph.
     }
 
     #[test]
+    fn ams_ink_keeps_a_section_after_a_proof_and_its_paragraphs_together() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{xcolor}
+\begin{document}
+\begin{proof}
+The two cases agree.
+\end{proof}
+{\color{red}
+\section{Bounds}
+Within the group.
+
+Another paragraph.
+}
+\section{Conclusion}
+Outside the group.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "\\textcolor(255,0,0):\n    # Bounds",
+                "\n    Within the group.",
+                "\n    Another paragraph.",
+                "\n# Conclusion",
+                "\nOutside the group.",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_ink_preserves_a_whole_proof_in_its_own_scope() -> Result<()> {
         let input = r"\documentclass{amsart}
 \usepackage{xcolor}

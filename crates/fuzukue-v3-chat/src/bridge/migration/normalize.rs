@@ -2699,24 +2699,31 @@ impl Document {
                             }
                         }
                     }
-                    // A color declaration around a whole theorem affects
-                    // its heading and the final proof mark too. Leave the
-                    // body structured, including nested displays and labels.
+                    // A color declaration can include a section number or
+                    // a proof mark. Leave the body structured, including
+                    // nested displays and labels. A color change before
+                    // \section also separates its skip from a preceding proof.
                     if let Some([r, g, b]) = color.filter(|_| {
-                        self.layout.ams.is_some()
-                            && !bold
-                            && point_size.is_none()
-                            && (math(content).is_some_and(|(l, _, _, rest)| {
-                                !matches!(l, "$" | r"\(" | r"\begin{math}")
-                                    && rest.trim().is_empty()
-                            }) || size.is_none()
-                                && content.strip_prefix(r"\begin").and_then(group).is_some_and(
-                                    |(kind, body)| {
-                                        (kind == "proof" || self.theorems.contains_key(kind))
-                                            && environments::parts(body, kind)
-                                                .is_some_and(|(_, rest)| rest.trim().is_empty())
-                                    },
-                                ))
+                        if self.layout.ams.is_none() || bold || point_size.is_some() {
+                            return false;
+                        }
+                        if math(content).is_some_and(|(l, _, _, rest)| {
+                            !matches!(l, "$" | r"\(" | r"\begin{math}") && rest.trim().is_empty()
+                        }) {
+                            return true;
+                        }
+                        if size.is_some() {
+                            return false;
+                        }
+                        match command(content) {
+                            Some(("section", _)) => true,
+                            Some(("begin", args)) => group(args).is_some_and(|(kind, body)| {
+                                (kind == "proof" || self.theorems.contains_key(kind))
+                                    && environments::parts(body, kind)
+                                        .is_some_and(|(_, rest)| rest.trim().is_empty())
+                            }),
+                            _ => false,
+                        }
                     }) {
                         self.scopes.push(BTreeMap::new());
                         self.paragraph();
