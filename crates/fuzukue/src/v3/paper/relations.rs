@@ -236,7 +236,8 @@ impl Relations {
         links: &[Link],
         width: f32,
         height: f32,
-        index: Option<&crate::waypoints::Index>,
+        index: Option<&Arc<crate::waypoints::Index>>,
+        cx: &gpui_kit::Context<super::sheet::Paper>,
     ) -> Vec<gpui_kit::AnyElement> {
         let (rgb, line) = self.style.unwrap_or((0x168773, false));
         let decorate = |d: Div| {
@@ -247,26 +248,30 @@ impl Relations {
                 })
                 .hover(move |d| d.bg(gpui_kit::rgba((rgb << 8) | 0x25)))
         };
-        let hint = |d: Div, site: Site, n: usize| {
+        let hint = |d: Div, site: Site, dest: Option<Site>, n: usize| {
             let Some(idx) = index else {
                 return d.into_any_element();
             };
-            let Some(i) = idx.nearest(site).and_then(|i| idx.target(i)) else {
+            let from = idx.nearest(site);
+            let linked = from
+                .filter(|&k| {
+                    idx.rows[k].role != crate::waypoints::Role::Body && idx.rows[k].site == site
+                })
+                .and_then(|k| idx.target(k));
+            let Some(i) = linked
+                .or_else(|| dest.and_then(|s| idx.nearest(s)))
+                .or_else(|| from.and_then(|k| idx.target(k)))
+            else {
                 return d.into_any_element();
             };
-            let text = idx.hint(i);
+            let edition = idx.clone();
             d.id(("reference-hint", n))
-                .tooltip_show_delay(std::time::Duration::from_millis(500))
-                .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(w, cx)
-                })
+                .on_hover(cx.listener(move |s, over: &bool, _, cx| {
+                    s.preview_hover(&edition, i, site, *over, cx)
+                }))
                 .into_any_element()
         };
-        let mut areas: Vec<_> = links
-            .iter()
-            .enumerate()
-            .map(|(i, l)| hint(decorate(l.cursor()), l.origin, i))
-            .collect();
+        let mut areas = Vec::new();
         for s in self.targets.iter().chain(&self.rows) {
             let a = s.site;
             areas.push(hint(
@@ -279,6 +284,16 @@ impl Relations {
                         .h(relative((a.bottom - a.top) / height)),
                 ),
                 a,
+                None,
+                areas.len(),
+            ));
+        }
+        // Link text inside a statement takes precedence over the header.
+        for l in links {
+            areas.push(hint(
+                decorate(l.cursor()),
+                l.origin,
+                Some(l.target),
                 areas.len(),
             ));
         }

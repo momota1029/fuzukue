@@ -55,6 +55,8 @@ struct Item {
 // excerpts only for the visible page, including when a project scan finishes.
 #[derive(Default)]
 struct Results {
+    // Physical order stays stable as the relevance list is re-ranked.
+    adjacent: [Option<(usize, usize)>; 2],
     rows: Vec<Item>,
     count: usize,
 }
@@ -85,6 +87,7 @@ pub(super) struct Picker {
     scan: Rc<RefCell<Scan>>,
     preview: Option<usize>,
     selected: usize,
+    expanded: bool,
     rel: usize,
     replace: Option<Range<usize>>,
 }
@@ -109,6 +112,7 @@ impl Picker {
             scan: Default::default(),
             preview: None,
             selected: 0,
+            expanded: false,
             rel: 0,
             replace: None,
         }
@@ -116,6 +120,7 @@ impl Picker {
     fn reset(&mut self) {
         self.offset = 0;
         self.drill.clear();
+        self.expanded = false;
         self.preview = None;
         self.selected = 0;
         self.confirm = false
@@ -173,9 +178,13 @@ impl Picker {
                 (second, "⚑ "),
             ] {
                 for v in rows.iter().rev() {
-                    if idx.masks.0 && v.kind == Kind::Proof
-                        || idx.masks.1
-                            && (v.safe_name() != v.title || crate::waypoints::is_answer(&v.context))
+                    if (idx.masks.0 || idx.masks.1 || idx.mask_clues)
+                        && (v.protected()
+                            || v.destination.is_empty()
+                            || v.kind == Kind::Proof
+                            || v.file == file
+                                && v.revision == idx.revision
+                                && idx.hidden.contains(&v.index))
                     {
                         continue;
                     }
@@ -185,13 +194,9 @@ impl Picker {
                         && matches(&fold(&format!(
                             "{} {} {} {} {} {} {}",
                             v.safe_name(),
-                            v.section,
+                            if v.protected() { "" } else { &v.section },
                             v.file,
-                            if v.title == v.safe_name() {
-                                &v.context
-                            } else {
-                                ""
-                            },
+                            if !v.protected() { &v.context } else { "" },
                             v.note,
                             v.app,
                             v.label
@@ -209,7 +214,7 @@ impl Picker {
                                 v.app,
                                 v.file,
                                 v.site.page + 1,
-                                if v.safe_name() == v.title {
+                                if !v.protected() {
                                     v.section.as_str()
                                 } else {
                                     ""
@@ -265,9 +270,16 @@ impl Picker {
             .map(|a| a.iter().copied().collect::<HashSet<_>>());
         let mut hits = Vec::new();
         if let Some(slice) = self.drill.last() {
-            hits = slice.clone()
+            hits = slice
+                .iter()
+                .copied()
+                .filter(|k| *k < idx.rows.len() && !idx.hidden.contains(k))
+                .collect()
         } else {
             for (i, r) in idx.rows.iter().enumerate() {
+                if idx.hidden.contains(&i) {
+                    continue;
+                }
                 if let Some(ref set) = allowed {
                     if !set.contains(&i) {
                         continue;
@@ -282,7 +294,9 @@ impl Picker {
                                     || !r.key().is_empty())
                         }
                         Pane::Contents => r.role == Role::Body && r.kind == Kind::Heading,
-                        Pane::Uses => r.role == Role::Use && idx.target(i) == target,
+                        Pane::Uses => {
+                            r.role == Role::Use && idx.target(i) == target && origin != Some(i)
+                        }
                         Pane::Related => {
                             let same = target.is_some_and(|t| idx.rows[t].id == r.id);
                             match self.rel {
@@ -315,9 +329,9 @@ impl Picker {
                         _ => {}
                     }
                 }
-                if r.concealed()
+                if (r.concealed() || r.clue)
                     && !words.is_empty()
-                    && !matches(&fold(&format!("{} {}", tr!("nav-answer"), r.key())))
+                    && !matches(&fold(&format!("{} {}", idx.topic(i), r.key())))
                 {
                     continue;
                 }
@@ -325,11 +339,19 @@ impl Picker {
                     hits.push(i)
                 }
             }
+            if self.pane == Pane::Find && self.scope == Scope::Here && !words.is_empty() {
+                let before = here.map_or(0, |i| hits.partition_point(|&k| k < i));
+                let after = here.map_or(0, |i| hits.partition_point(|&k| k <= i));
+                items.adjacent = [before.checked_sub(1), Some(after)]
+                    .map(|pos| pos.and_then(|j| hits.get(j).map(|&k| (j + 1, k))));
+            }
             if !words.is_empty() || self.pane == Pane::Insert {
+                let number = words.join("");
                 hits.sort_by_cached_key(|i| {
                     let r = &idx.rows[*i];
                     (
-                        origin != Some(*i),
+                        self.pane == Pane::Uses && origin != Some(*i),
+                        self.pane == Pane::Find && !r.numbered_match(&number),
                         r.rank(&words),
                         center.is_some_and(|c| c.group != r.group),
                         std::cmp::Reverse(visited.get(i).copied()),
@@ -405,14 +427,7 @@ impl Picker {
                 };
                 items.rows.push(Item {
                     pick: Pick::Local(i),
-                    title: format!(
-                        "{tag}{}",
-                        if r.concealed() {
-                            tr!("nav-answer").to_owned()
-                        } else {
-                            idx.topic(i)
-                        }
-                    ),
+                    title: format!("{tag}{}", idx.topic(i)),
                     detail: format!(
                         "p.{}  ·  {}   {}",
                         r.site.page + 1,
@@ -428,7 +443,8 @@ impl Picker {
         }
         if self.pane == Pane::Find && self.scope != Scope::Here {
             for e in &self.scan.borrow().rows {
-                if idx.masks.0 && e.kind == Kind::Proof {
+                // In uncomposed files a body line may continue a proof on the previous line.
+                if idx.masks.0 || idx.masks.1 || idx.mask_clues {
                     continue;
                 }
                 if self.matches_time(None) && kind(e.kind) && app(&e.app) && matches(&e.search) {
@@ -942,6 +958,7 @@ impl Desk {
                                 0 => log.paused = !log.paused,
                                 1 => log.no_hover = !log.no_hover,
                                 _ => {
+                                    log.cleared = log.session_only;
                                     log.history.clear();
                                     log.side_history.clear();
                                     log.recent.clear();
@@ -1053,9 +1070,8 @@ impl Desk {
                 if m.preview == Some(i) {
                     let body = match &item.pick {
                         Pick::Local(k) if idx.hidden.contains(k) => idx.topic(*k),
-                        Pick::Local(k) if idx.rows[*k].concealed() => tr!("nav-answer").into(),
-                        Pick::Local(k) => short(&idx.rows[*k].body, 550),
-                        Pick::Saved(v) if v.safe_name() != v.title => tr!("nav-answer").into(),
+                        Pick::Local(k) => idx.hint(*k),
+                        Pick::Saved(v) if v.protected() => v.safe_name().to_owned(),
                         Pick::Saved(v) => v.context.clone(),
                         _ => item.title.clone(),
                     };
@@ -1063,9 +1079,7 @@ impl Desk {
                 }
             }
             let title = if matches!(m.pane, Pane::Uses | Pane::Related | Pane::Marks) {
-                target
-                    .map(|i| short(&idx.rows[i].safe_caption(), 30))
-                    .unwrap_or_default()
+                target.map(|i| short(&idx.topic(i), 44)).unwrap_or_default()
             } else {
                 tr!("nav-title").into()
             };
@@ -1238,6 +1252,31 @@ write_japanese(running="案内", manuscript::get())
         })
     });
     cx.run_until_parked();
+    // Exercise real paper hit regions and all three timing boundaries.
+    let at = cx.update(|w, app| {
+        w.draw(app).clear(app);
+        let p = desk.read(app).paper.read(app);
+        [p.test_position(toc), p.test_position(uses[0])]
+    });
+    cx.simulate_mouse_move(at[0], None, Default::default());
+    cx.run_until_parked();
+    for (millis, expected) in [(149, None), (1, Some(heading))] {
+        cx.dispatcher.advance_clock(Duration::from_millis(millis));
+        cx.run_until_parked();
+        cx.update(|_, app| assert_eq!(desk.read(app).test_peek(), expected));
+    }
+    cx.simulate_mouse_move(at[1], None, Default::default());
+    cx.run_until_parked();
+    cx.dispatcher.advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(desk.read(app).test_peek(), Some(theorem)));
+    cx.simulate_mouse_move(gpui_kit::point(px(1.), px(1.)), None, Default::default());
+    cx.run_until_parked();
+    for (millis, expected) in [(249, Some(theorem)), (1, None)] {
+        cx.dispatcher.advance_clock(Duration::from_millis(millis));
+        cx.run_until_parked();
+        cx.update(|_, app| assert_eq!(desk.read(app).test_peek(), expected));
+    }
     for (from, to) in [
         (toc, Some(heading)),
         (heading, Some(toc)),
@@ -1296,6 +1335,8 @@ write_japanese(running="案内", manuscript::get())
             desk.update(app, |s, cx| {
                 assert_ne!(before, s.paper.read(cx).route());
                 assert_eq!(s.paper.read(cx).route(), Some((uses[1], theorem)));
+                assert!(s.paper.read(cx).return_path().next().unwrap().2);
+                assert_eq!(s.navigator.origin, s.navigator.index.nearest(uses[1]));
                 s.paper.update(cx, |p, cx| p.return_to_link(w, cx));
                 assert_eq!(s.paper.read(cx).route(), Some((theorem, uses[1])));
             });
@@ -1331,7 +1372,172 @@ write_japanese(running="案内", manuscript::get())
             });
         });
     }
+    // The closed search must give its space back without jumping in the paper.
+    let before = cx.update(|w, app| {
+        w.blur(app);
+        w.draw(app).clear(app);
+        let s = desk.read(app);
+        assert!(!s.test_search());
+        s.paper.read(app).route()
+    });
+    for (key, open) in [("cmd-f", true), ("escape", false)] {
+        cx.update(|w, app| {
+            w.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), app);
+        });
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let s = desk.read(app);
+            assert_eq!(s.test_search(), open, "{key}");
+            assert_eq!(s.paper.read(app).route(), before);
+        });
+    }
+    for (key, route) in [("cmd-]", (uses[1], theorem)), ("cmd-[", (theorem, uses[1]))] {
+        cx.update(|w, app| {
+            w.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), app);
+        });
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            assert_eq!(desk.read(app).paper.read(app).route(), Some(route), "{key}")
+        });
+    }
+    // Switch the live document through chat and another app, including a
+    // fresh renderer allocation for the same printed edition.
+    let mut other = Renderer::new(endpoint.connection());
+    let refreshed = other.draw(&engine::Draw {
+        file: "main.yu".into(),
+        source: source.into(),
+        width_px: None,
+        tone: paper::Tone::Original,
+        page: 0,
+        inputs: Default::default(),
+        remote: false,
+        revision: String::new(),
+    })?;
+    cx.update(|w, app| {
+        desk.update(app, |s, cx| {
+            s.tabs.initialized = true;
+            s.tabs.activate("studio", "main.yu");
+            s.threads.push(
+                serde_json::from_value(serde_json::json!({"key":DIALOGUE,"title":"Example"}))
+                    .unwrap(),
+            );
+            s.test_split([false, false], cx);
+            cx.notify();
+        });
+        w.draw(app).clear(app);
+    });
+    let chat = crate::view::activity::CHAT_ICON
+        .take()
+        .expect("chat without side panes");
+    cx.simulate_click(chat.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        desk.update(app, |s, cx| {
+            assert!(is_dialogue(&s.file));
+            s.switch("main.yu".into(), 0, w, cx);
+            s.test_split([true, true], cx);
+            let editor = s.source.clone();
+            let paper = s.paper.clone();
+            let previous = s.paper.read(cx).route();
+            let side = s.test_reference();
+            let range = 0..3;
+            editor.update(cx, |e, cx| e.set_selected_range(range.clone(), cx));
+            s.prompt.update(cx, |e, cx| e.set_value("A draft", w, cx));
+            s.open_dialogue(w, cx);
+            assert!(is_dialogue(&s.file));
+            assert_eq!(s.prompt.read(cx).text().to_string(), "");
+            s.prompt.update(cx, |e, cx| e.set_value("A chat", w, cx));
+            s.switch("main.yu".into(), 2, w, cx);
+            assert_eq!(s.source, editor);
+            assert_ne!(s.paper, paper);
+            assert_eq!(s.prompt.read(cx).text().to_string(), "");
+            s.source.update(cx, |e, cx| e.set_selected_range(4..6, cx));
+            s.switch("main.yu".into(), 0, w, cx);
+            assert_eq!(s.source, editor);
+            assert_eq!(s.paper, paper);
+            assert_eq!(s.source.read(cx).selected_range(), range);
+            assert_eq!(s.test_reference(), side);
+            assert_eq!(s.prompt.read(cx).text().to_string(), "A draft");
+            s.paper.update(cx, |p, cx| {
+                p.show_edition(refreshed, &other.index.revision, w, cx)
+            });
+            s.install_navigation(other.index.clone(), w, cx);
+            assert_eq!(s.paper.read(cx).route(), previous);
+            assert!(previous.is_some());
+            s.open_dialogue(w, cx);
+            assert_eq!(s.prompt.read(cx).text().to_string(), "A chat");
+            s.switch("main.yu".into(), 0, w, cx);
+        })
+    });
+    cx.run_until_parked();
+    let book_page = other.draw(&engine::Draw {
+        file: "main.yu".into(),
+        source: source.into(),
+        width_px: None,
+        tone: paper::Tone::Original,
+        page: 0,
+        inputs: Default::default(),
+        remote: false,
+        revision: String::new(),
+    })?;
+    // Only explicit handoffs connect two existing app views.
+    cx.update(|w, app| {
+        desk.update(app, |s, cx| {
+            let editor = s.source.clone();
+            let selection = s.source.read(cx).selected_range();
+            assert!(s.navigator.parents.is_empty());
+            s.navigate_to(Some(uses[0]), theorem, w, cx);
+            assert!(s.depth(cx) > 0);
+            s.open_same_item(2, w, cx);
+            assert_eq!(s.active, 2);
+            assert_eq!(s.navigator.parents.len(), 1);
+            s.paper.update(cx, |p, cx| p.show(book_page, w, cx));
+            s.install_navigation(other.index.clone(), w, cx);
+            s.history_move(false, w, cx);
+            assert_eq!(s.active, 0);
+            s.install_navigation(other.index.clone(), w, cx);
+            assert_eq!(s.source, editor);
+            assert_eq!(s.source.read(cx).selected_range(), selection);
+            assert_eq!(s.navigator.next_tabs.len(), 1);
+            s.history_move(false, w, cx);
+            assert_eq!(s.active, 0);
+            assert!(s.paper.read(cx).can_forward(cx));
+            s.history_move(true, w, cx);
+            assert_eq!(s.active, 0);
+            assert_eq!(s.paper.read(cx).route(), Some((uses[0], theorem)));
+            s.history_move(true, w, cx);
+            assert_eq!(s.active, 2);
+            s.install_navigation(other.index.clone(), w, cx);
+            s.history_move(false, w, cx);
+            assert_eq!(s.active, 0);
+            s.install_navigation(other.index.clone(), w, cx);
+        })
+    });
     cx.update(|w, app| desk.update(app, |s, cx| s.check_comment_workflow(w, cx)));
+    cx.update(|w, app| {
+        desk.update(app, |s, cx| {
+            let base = s.known.source.clone();
+            let local = format!("{source}\n\nAn unfinished paragraph");
+            replace(&s.source, &local, w, cx);
+            assert!(s.dirty(cx));
+            s.switch("other.yu".into(), 0, w, cx);
+            assert_eq!(s.file, "other.yu");
+            assert!(s.parked_edit("main.yu", cx));
+            s.close_in("studio", "main.yu", w, cx);
+            assert!(!s.tabs.closed("studio", "main.yu"));
+            s.known.source = stamp("Other");
+            s.set_base("Other".into());
+            replace(&s.source, "Other draft", w, cx);
+            s.switch("main.yu".into(), 2, w, cx);
+            assert_eq!(text(&s.source, cx), local);
+            assert_eq!(s.known.source, base);
+            assert!(s.dirty(cx));
+            assert!(s.parked_edit("other.yu", cx));
+            s.switch("other.yu".into(), 0, w, cx);
+            assert_eq!(text(&s.source, cx), "Other draft");
+            assert_eq!(s.base, "Other");
+        })
+    });
     Ok(())
 }
 
@@ -1348,6 +1554,46 @@ mod tests {
             {"id":9_000,"level":null,"sites":[place(1)],"labels":["mean"],"contents":[],"uses":uses,"family":"theorem","number":"定理4.2","title":"定理4.2　収束　条件を仮定する。"}
         ]})).unwrap();
         Index::new(vec![part], shift.to_string(), n + shift + 2, 500., 800.)
+    }
+
+    #[test]
+    fn old_history_and_masked_saved_searches() {
+        let idx = sample(2, 0);
+        let mut ledger: Ledger = serde_json::from_str("{}").unwrap();
+        let mut v = Visit::new(&idx, 1, "sample.yu", "book", None);
+        v.kind = Kind::Proof;
+        v.note = "private conclusion".into();
+        ledger.add(v.clone());
+        let p = Picker::new(Pane::Trail, None);
+        let log = |idx: &Index| {
+            p.results(idx, &ledger, "sample.yu", "book", None, None)
+                .count
+        };
+        assert_eq!(log(&idx), 1);
+        assert_eq!(log(&idx.study(true, true, true)), 0);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("nav");
+        ledger.save(&path).unwrap();
+        ledger.session_only = true;
+        ledger.add(Visit::new(&idx, 2, "sample.yu", "book", None));
+        ledger.save(&path).unwrap();
+        let restored = Ledger::load(&path).unwrap();
+        assert_eq!(restored.history.len(), 1);
+        assert!(restored.history[0].same(&v));
+        ledger.toggle_retention(&path).unwrap();
+        assert!(!ledger.session_only);
+        ledger.save(&path).unwrap();
+        let durable = Ledger::load(&path).unwrap();
+        assert_eq!(durable.history.len(), 1);
+        assert!(durable.history[0].same(&v));
+    }
+    #[test]
+    fn only_the_actual_use_is_removed_from_the_other_uses() {
+        let idx = sample(3, 0);
+        let p = Picker::new(Pane::Uses, Some(1));
+        let rows = p.results(&idx, &Ledger::default(), "sample.yu", "book", None, Some(3));
+        assert_eq!(rows.count, 2);
+        assert!(rows.rows.iter().all(|x| !matches!(x.pick, Pick::Local(3))));
     }
 
     #[test]

@@ -16,8 +16,19 @@ use completion::Format;
 use files::External;
 use panel::{Pane, Picker};
 
+// Only explicit handoffs join two tabs. Ordinary activity switches keep
+// each tab's own path. These snapshots contain no editable manuscript data.
+#[derive(Clone)]
+struct ReturnPoint {
+    visit: Visit,
+    selection: (Range<usize>, bool),
+    position: Option<(f32, f32)>,
+    trail: Rc<crate::paper::Trail>,
+    origin: Option<usize>,
+}
 #[derive(Default)]
 pub(crate) struct Navigator {
+    pub(super) app_queries: HashSet<String>,
     dock: panel::Dock,
     journal: journal::Journal,
     path: Option<PathBuf>,
@@ -28,6 +39,10 @@ pub(crate) struct Navigator {
     current: Option<usize>,
     origin: Option<usize>,
     pending: Option<Destination>,
+    parents: Vec<ReturnPoint>,
+    next_tabs: Vec<ReturnPoint>,
+    arrival: Option<ReturnPoint>,
+    crossing: bool,
     snapshot: Option<ropey::Rope>,
 }
 #[derive(Clone)]
@@ -46,6 +61,23 @@ impl Navigator {
     pub(super) fn reading(&self) -> bool {
         !self.writing && !self.index.rows.is_empty()
     }
+    // History on disk is scoped to the connection. Never put a stale copy
+    // of it back when reactivating an older paper.
+    pub(crate) fn take_view(&mut self) -> Self {
+        self.clear_peek();
+        self.journal.clear_document();
+        let mut view = Self::default();
+        std::mem::swap(&mut view.ledger, &mut self.ledger);
+        std::mem::swap(&mut view.journal, &mut self.journal);
+        std::mem::swap(&mut view.path, &mut self.path);
+        std::mem::replace(self, view)
+    }
+    pub(crate) fn restore_view(&mut self, mut view: Self) {
+        view.ledger = std::mem::take(&mut self.ledger);
+        view.journal = std::mem::take(&mut self.journal);
+        view.path = self.path.take();
+        *self = view;
+    }
     pub fn clear_document(&mut self) {
         self.journal.clear_document();
         self.dock = Default::default();
@@ -55,6 +87,11 @@ impl Navigator {
         self.current = None;
         self.origin = None;
         self.pending = None;
+        self.app_queries.clear();
+        self.parents.clear();
+        self.next_tabs.clear();
+        self.arrival = None;
+        self.crossing = false;
     }
     fn remember(&mut self, v: Visit) {
         self.ledger.add(v)
@@ -117,20 +154,23 @@ impl Desk {
     pub(crate) fn reading_scrolled(&mut self) {
         self.navigator.current = None;
     }
+    pub(crate) fn study_restricted(&self) -> bool {
+        let c = self.display_columns();
+        c.hide_answers || c.hide_proofs || c.hide_clues
+    }
     pub(crate) fn nav_configure(&mut self, cx: &mut Cx) {
         let c = self.display_columns().clone();
-        let masks = (
-            c.hide_proofs && !self.navigator.writing,
-            c.hide_answers && !self.navigator.writing,
-        );
+        let masks = (c.hide_proofs, c.hide_answers);
         let nav = &mut self.navigator;
-        if nav.index.masks != masks {
+        let clues = c.hide_clues;
+        if nav.index.masks != masks || nav.index.mask_clues != clues {
+            nav.clear_peek();
             if let Some(original) = nav.complete.take() {
                 nav.index = original
             }
-            if masks != (false, false) {
+            if masks != (false, false) || clues {
                 nav.complete = Some(nav.index.clone());
-                nav.index = Arc::new(nav.index.study(masks.0, masks.1));
+                nav.index = Arc::new(nav.index.study(masks.0, masks.1, clues));
             }
         }
         let nav = &self.navigator;
@@ -172,10 +212,8 @@ impl Desk {
         {
             return;
         }
-        if let Some(i) = self.nav_here(cx) {
-            let v = self.nav_visit(i, cx);
+        if self.nav_here(cx).is_some() {
             self.capture_workspace(false, cx);
-            self.navigator.remember(v);
             self.nav_save();
         }
     }
@@ -184,7 +222,18 @@ impl Desk {
             .navigator
             .writing
             .then(|| self.source.read(cx).cursor());
-        Visit::new(&self.navigator.index, i, &self.file, self.tab_app(), caret)
+        let mut v = Visit::new(&self.navigator.index, i, &self.file, self.tab_app(), caret);
+        v.overview = Some(Box::new(self.navigator.dock.outline_state()));
+        v
+    }
+    pub(super) fn record_arrival(&mut self, site: Site, cx: &Cx) {
+        if let Some(i) = self.navigator.index.reading_at(site) {
+            self.navigator.current = Some(i);
+            self.navigator.origin = None;
+            self.navigator.remember(self.nav_visit(i, cx));
+            self.capture_workspace(false, cx);
+            self.nav_save();
+        }
     }
     pub(crate) fn record_route(&mut self, cx: &mut Cx) {
         let Some((a, b)) = self.paper.read(cx).route() else {
@@ -194,8 +243,31 @@ impl Desk {
         let Some((from, to)) = idx.nearest(a).zip(idx.nearest(b)) else {
             return;
         };
+        let outline = self.paper.update(cx, |p, _| p.take_outline());
+        let restoring = outline.is_some();
+        if let Some(state) = outline {
+            self.navigator.dock.restore_outline(state)
+        }
         self.navigator.current = Some(to);
-        self.navigator.origin = Some(from);
+        let route = self.paper.read(cx).return_path().next();
+        self.navigator.origin = route
+            .filter(|(_, target, cited)| {
+                *cited
+                    && idx
+                        .nearest(*target)
+                        .is_some_and(|k| idx.paragraph(k) == idx.paragraph(to))
+            })
+            .and_then(|(site, _, _)| idx.nearest(site));
+        if !self.paper.read(cx).can_forward(cx) && !restoring {
+            self.navigator.next_tabs.clear();
+        }
+        if !restoring
+            && self.tab_app() == "book"
+            && !self.navigator.ledger.paused
+            && self.navigator.origin == Some(from)
+        {
+            self.study_reference(from, to, cx);
+        }
         if !self.navigator.ledger.paused {
             self.navigator.remember(self.nav_visit(from, cx));
             self.navigator.remember(self.nav_visit(to, cx));
@@ -218,6 +290,8 @@ impl Desk {
         let work = self.restore_pending_work(w, cx);
         if let Some(dest) = self.navigator.pending.take() {
             self.arrive_nav(dest, w, cx);
+            self.navigator.crossing = false;
+            self.navigator.arrival = None;
             if let Some(mark) = work {
                 self.restore_selection(&mark, cx);
             }
@@ -236,7 +310,13 @@ impl Desk {
                     && src.is_char_boundary(e.offset)
                 {
                     self.reveal_body();
-                    self.jump_to_heading(e.offset, w, cx);
+                    if self.navigator.crossing {
+                        self.paper
+                            .update(cx, |paper, _| paper.restore_trail(Default::default()));
+                        self.arrive_from_search(e.offset, w, cx);
+                    } else {
+                        self.jump_to_heading(e.offset, w, cx);
+                    }
                 } else {
                     self.status = tr!("nav-stale").into()
                 }
@@ -257,7 +337,43 @@ impl Desk {
                                 .update(cx, |e, cx| e.set_selected_range(pos..pos, cx));
                         }
                     }
-                    self.navigate_to(None, site, w, cx);
+                    if self.navigator.crossing {
+                        let point = self
+                            .navigator
+                            .arrival
+                            .as_ref()
+                            .filter(|_| v.revision == self.navigator.index.revision);
+                        let pos = point.and_then(|p| p.position);
+                        if let Some(p) = point {
+                            let (range, reverse) = p.selection.clone();
+                            if self
+                                .source
+                                .read(cx)
+                                .text()
+                                .to_string()
+                                .get(range.clone())
+                                .is_some()
+                            {
+                                self.source.update(cx, |e, cx| {
+                                    e.set_selected_range_with_direction(range, reverse, cx)
+                                });
+                            }
+                        }
+                        let trail = point.map(|p| (*p.trail).clone()).unwrap_or_default();
+                        self.navigator.current = Some(*i);
+                        self.navigator.origin = point.and_then(|p| p.origin);
+                        self.paper.update(cx, |paper, cx| {
+                            paper.restore_trail(trail);
+                            paper.restore_site(site, pos, w, cx);
+                        });
+                        self.navigator.remember(self.nav_visit(*i, cx));
+                        self.nav_save();
+                    } else {
+                        self.navigate_to(None, site, w, cx);
+                    }
+                    if let Some(state) = v.overview {
+                        self.navigator.dock.restore_outline(*state)
+                    }
                 } else {
                     self.status = tr!("nav-choose").into();
                     let mut picker = Picker::new(Pane::Find, None);
@@ -270,6 +386,21 @@ impl Desk {
                     self.open_picker(picker, w, cx);
                 }
             }
+        }
+    }
+    // Only the explicit "open this document as" action transfers position.
+    // Ordinary app switching keeps the destination's own tabs and folds.
+    pub(crate) fn open_same_item(&mut self, app: usize, w: &mut Window, cx: &mut Cx) {
+        let row = self.nav_here(cx).filter(|&i| {
+            self.nav_live(cx) && !self.navigator.index.guarded(i, self.display_columns())
+        });
+        if let Some(i) = row {
+            let mut visit = self.nav_visit(self.navigator.index.paragraph(i), cx);
+            visit.app = self.apps[app].key.clone();
+            visit.overview = None;
+            self.nav_open(Destination::Saved(visit), w, cx);
+        } else {
+            self.switch(self.file.clone(), app, w, cx)
         }
     }
     fn nav_open(&mut self, dest: Destination, w: &mut Window, cx: &mut Cx) {
@@ -292,17 +423,99 @@ impl Desk {
             self.status = tr!("nav-stale").into();
             return;
         }
-        if self.dirty(cx) || self.comments.pending(cx) || self.reading_pending(cx) {
+        if (!self.live_tab() && (self.dirty(cx) || self.comments.pending(cx)))
+            || self.reading_pending(cx)
+        {
             if let Destination::External(e) = &dest {
                 self.compare_document(Some(e.clone()), true, w, cx);
                 return;
+            }
+        }
+        let mut parents = self.navigator.parents.clone();
+        if let Some(point) = self.return_point(false, cx) {
+            parents.push(point);
+            if parents.len() > 64 {
+                parents.remove(0);
             }
         }
         self.switch(file.clone(), i, w, cx);
         if self.file == *file && self.active == i {
             self.chatting = false;
             self.panes = Panes::Paper;
+            self.navigator.parents = parents;
+            self.navigator.next_tabs.clear();
+            self.navigator.crossing = true;
             self.navigator.pending = Some(dest);
+        }
+    }
+    fn return_point(&self, with_future: bool, cx: &Cx) -> Option<ReturnPoint> {
+        if !self.nav_live(cx) {
+            return None;
+        }
+        let p = self.source.read(cx);
+        Some(ReturnPoint {
+            visit: self.nav_visit(self.nav_here(cx).or(self.navigator.current)?, cx),
+            selection: (p.selected_range(), p.is_selection_reversed()),
+            position: self.paper.read(cx).position(),
+            trail: Rc::new(self.paper.read(cx).trail(with_future)),
+            origin: self.navigator.origin,
+        })
+    }
+    fn return_tab(&mut self, count: usize, forward: bool, w: &mut Window, cx: &mut Cx) {
+        let Some(now) = self.return_point(true, cx) else {
+            return;
+        };
+        let mut parents = self.navigator.parents.clone();
+        let mut next = self.navigator.next_tabs.clone();
+        let (src, dst) = if forward {
+            (&mut next, &mut parents)
+        } else {
+            (&mut parents, &mut next)
+        };
+        if count == 0 || count > src.len() {
+            return;
+        }
+        let mut to = now;
+        for _ in 0..count {
+            dst.push(to);
+            to = src.pop().unwrap();
+        }
+        let key = (to.visit.file.clone(), to.visit.app.clone());
+        if key.0 == self.file && key.1 == self.tab_app() {
+            if w.has_marked_text(cx) || self.paper.read(cx).composing() {
+                return;
+            }
+            let visit = to.visit.clone();
+            self.navigator.arrival = Some(to);
+            self.navigator.crossing = true;
+            self.navigator.parents = parents;
+            self.navigator.next_tabs = next;
+            self.arrive_nav(Destination::Saved(visit), w, cx);
+            self.navigator.arrival = None;
+            self.navigator.crossing = false;
+            return;
+        }
+        self.nav_open(Destination::Saved(to.visit.clone()), w, cx);
+        if self.file == key.0 && self.tab_app() == key.1 && self.navigator.crossing {
+            self.navigator.arrival = Some(to);
+            self.navigator.parents = parents;
+            self.navigator.next_tabs = next;
+        }
+    }
+    fn depth(&self, cx: &Cx) -> usize {
+        self.paper.read(cx).steps_back().count()
+    }
+    fn history_move(&mut self, forward: bool, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.nav_live(cx) {
+            return;
+        }
+        self.reveal_body();
+        if forward && self.paper.read(cx).can_forward(cx) {
+            self.paper.update(cx, |p, cx| p.forward_link(w, cx));
+        } else if !forward && self.depth(cx) > 0 {
+            self.paper.update(cx, |p, cx| p.return_to_link(w, cx));
+        } else {
+            self.return_tab(1, forward, w, cx);
         }
     }
     fn navigate_to(&mut self, from: Option<Site>, to: Site, w: &mut Window, cx: &mut Cx) {
@@ -311,6 +524,17 @@ impl Desk {
             return;
         }
         self.reveal_body();
+        if self.navigator.current.is_some_and(|i| {
+            self.navigator
+                .index
+                .rows
+                .get(i)
+                .is_some_and(|r| r.site == to)
+        }) && self.paper.read(cx).route().is_some_and(|(_, b)| b == to)
+        {
+            self.paper.update(cx, |p, cx| p.reveal(to, true, w, cx));
+            return;
+        }
         if !self.panes.paper() {
             self.set_panes(Panes::Both, w, cx)
         }
@@ -383,32 +607,48 @@ impl Desk {
             ));
         }
         let p = self.paper.read(cx);
-        if p.can_return(cx) {
+        let history_title = |site: Site| {
+            nav.index
+                .reading_at(site)
+                .map(|k| {
+                    let i = nav.index.paragraph(k);
+                    if nav.index.rows[i].kind == Kind::Text {
+                        nav.index.nearby(i)
+                    } else {
+                        nav.index.topic(i)
+                    }
+                })
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("p.{}", site.page + 1))
+        };
+        if !self.columns_active() && p.can_return(cx) {
             bar = bar.child(btn(
                 "nav-back",
                 p.steps_back()
                     .next()
-                    .and_then(|site| nav.index.nearest(site))
-                    .map(|i| {
-                        format!(
-                            "↩ {}{}",
-                            short(&nav.index.nearby(i), 10),
-                            tr!("nav-return-here")
-                        )
-                    })
-                    .unwrap_or_else(|| "←".into()),
+                    .map(history_title)
+                    .map(|name| format!("↩ {}{}", short(&name, 14), tr!("nav-return-here")))
+                    .unwrap_or_else(|| tr!("nav-trail").into()),
                 false,
                 cx,
                 |s, w, cx| s.paper.update(cx, |p, cx| p.return_to_link(w, cx)),
             ))
         }
-        if p.steps_back().nth(1).is_some() {
+        if !self.columns_active() && p.steps_back().nth(1).is_some() {
             bar = bar.child(self.route_button(cx));
         }
-        if p.can_forward(cx) {
-            bar = bar.child(btn("nav-forward", "→", false, cx, |s, w, cx| {
-                s.paper.update(cx, |p, cx| p.forward_link(w, cx))
-            }))
+        if !self.columns_active() && p.can_forward(cx) {
+            bar = bar.child(btn(
+                "nav-forward",
+                format!(
+                    "{} ↪ {}",
+                    tr!("nav-trail"),
+                    short(&p.next_link().map(history_title).unwrap_or_default(), 14)
+                ),
+                false,
+                cx,
+                |s, w, cx| s.paper.update(cx, |p, cx| p.forward_link(w, cx)),
+            ))
         }
         if !active {
             if self.pages > 0 {
@@ -424,7 +664,7 @@ impl Desk {
             }
             return bar;
         }
-        bar = bar.child(self.dock_location(cx));
+        bar = bar.child(div().flex_1());
         if nav.writing && !self.paper.read(cx).composing() && self.nav_live(cx) {
             let editor = self.source.read(cx);
             let end = editor.cursor();

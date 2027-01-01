@@ -8,6 +8,14 @@ use std::collections::VecDeque;
 
 #[path = "browser.rs"]
 mod browser;
+#[path = "directions.rs"]
+mod directions;
+#[path = "history.rs"]
+mod history;
+#[path = "overview.rs"]
+mod overview;
+#[path = "peek.rs"]
+mod peek;
 #[path = "reader.rs"]
 mod reader;
 
@@ -122,7 +130,24 @@ struct Plate {
     page: usize,
     image: Option<Arc<RenderImage>>,
 }
+struct SearchReturn {
+    list: Picker,
+    filters: bool,
+    work: bool,
+    side: bool,
+    visible: bool,
+    native: bool,
+    notes: bool,
+    last: usize,
+    follow: bool,
+}
 pub(crate) struct Dock {
+    overview: crate::waypoints::OverviewState,
+    overview_scroll: gpui_kit::ScrollHandle,
+    overview_seen: std::cell::Cell<Option<usize>>,
+    overview_selected: Option<usize>,
+    overview_step: Option<(usize, String, String)>,
+    overview_menu: u8,
     right: Right,
     comparison: Option<(String, Entity<reader::Detached>)>,
     comparing: Option<u64>,
@@ -144,15 +169,27 @@ pub(crate) struct Dock {
     active: bool,
     menu: bool,
     routes: bool,
+    unit: directions::Unit,
+    units: bool,
+    peek: peek::Peek,
+    audit_open: bool,
+    step_press: Option<(usize, Instant)>,
     paper_view: bool,
     surroundings: bool,
     graph: bool,
     journal_open: bool,
     narrow: bool,
+    search_inline: bool,
     outline_scroll: gpui_kit::UniformListScrollHandle,
     last_heading: std::cell::Cell<Option<usize>>,
     query: Option<Entity<InputState>>,
     list: Picker,
+    saved_list: Option<SearchReturn>,
+    search: Option<(Picker, bool)>,
+    search_scroll: gpui_kit::ScrollHandle,
+    past: bool,
+    review: bool,
+    visits: std::collections::HashMap<usize, usize>,
     filters: bool,
     follow: bool,
     expanded: bool,
@@ -175,6 +212,7 @@ pub(crate) struct Dock {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Right {
+    Overview,
     Related,
     Reader,
     Comments,
@@ -191,6 +229,11 @@ impl Default for Dock {
             active: false,
             menu: false,
             routes: false,
+            unit: Default::default(),
+            units: false,
+            peek: Default::default(),
+            audit_open: false,
+            step_press: None,
             journal_open: false,
             comparison: None,
             comparing: None,
@@ -201,20 +244,33 @@ impl Default for Dock {
             foreground_tab: false,
             see_changes: false,
             undo_confirm: false,
-            right: Right::Related,
+            right: Right::Overview,
+            overview: Default::default(),
+            overview_seen: Default::default(),
+            overview_scroll: gpui_kit::ScrollHandle::new(),
+            overview_selected: None,
+            overview_step: None,
+            overview_menu: 0,
             details: false,
             outline_here: false,
             more_links: false,
             narrow: false,
+            search_inline: false,
             paper_view: false,
             surroundings: false,
             graph: false,
             outline_scroll: Default::default(),
             last_heading: Default::default(),
             query: None,
-            list: Picker::new(Pane::Contents, None),
+            list: Picker::new(Pane::Trail, None),
+            saved_list: None,
+            search: None,
+            search_scroll: gpui_kit::ScrollHandle::new(),
+            past: false,
+            review: false,
+            visits: Default::default(),
             filters: false,
-            follow: true,
+            follow: false,
             expanded: false,
             collapsed: Default::default(),
             opened: Default::default(),
@@ -236,6 +292,18 @@ impl Default for Dock {
     }
 }
 impl Dock {
+    pub(in crate::view::finder) fn outline_state(&self) -> crate::waypoints::OverviewState {
+        self.overview.clone()
+    }
+    pub(in crate::view::finder) fn restore_outline(
+        &mut self,
+        overview: crate::waypoints::OverviewState,
+    ) {
+        self.overview = overview;
+        self.overview_selected = None;
+        self.overview_step = None;
+        self.overview_seen.set(None);
+    }
     fn browser_state(&self, idx: &Index) -> crate::waypoints::BrowserState {
         let keys = |set: &HashSet<usize>| {
             let mut labels: Vec<_> = set
@@ -248,8 +316,33 @@ impl Dock {
             labels.sort();
             labels
         };
+        let current = self.saved_list.as_ref().map_or(&self.list, |r| &r.list);
+        let search = if self.saved_list.is_some() {
+            Some((&self.list, self.filters))
+        } else {
+            self.search.as_ref().map(|(p, filters)| (p, *filters))
+        };
         crate::waypoints::BrowserState {
+            search: search.map(|(p, filters)| crate::waypoints::SavedSearch {
+                query: p.query.clone(),
+                kind: p.kind,
+                position: p.position,
+                period: p.period,
+                scope: match p.scope {
+                    Scope::Here => 0,
+                    Scope::Tabs => 1,
+                    Scope::Project => 2,
+                },
+                app: p.app.clone(),
+                offset: p.offset,
+                selected: p.selected,
+                expanded: p.expanded,
+                filters,
+                scroll: f32::from(self.search_scroll.offset().y),
+            }),
+            overview: self.overview.clone(),
             right: match self.right {
+                Right::Overview => "overview",
                 Right::Reader => "reference",
                 Right::Comments => "comments",
                 _ => "related",
@@ -268,11 +361,11 @@ impl Dock {
             opened: keys(&self.opened),
             extras: keys(&self.extras),
             expanded: self.expanded,
-            query: self.list.query.clone(),
-            kind: self.list.kind,
-            position: self.list.position,
-            period: self.list.period,
-            list: match self.list.pane {
+            query: current.query.clone(),
+            kind: current.kind,
+            position: current.position,
+            period: current.period,
+            list: match current.pane {
                 Pane::Find => "index",
                 Pane::Marks => "marks",
                 Pane::Trail => "history",
@@ -293,6 +386,10 @@ impl Dock {
                 .filter(|&i| !idx.rows[i].key().is_empty() && keys.contains(idx.rows[i].key()))
                 .collect::<HashSet<_>>()
         };
+        self.overview = saved.overview.clone();
+        self.overview_selected = None;
+        self.overview_step = None;
+        self.overview_seen.set(None);
         self.collapsed = restore(&saved.collapsed);
         self.opened = restore(&saved.opened);
         self.extras = restore(&saved.extras);
@@ -324,9 +421,12 @@ impl Dock {
         }
     }
     fn pick_tab(&mut self, pane: Pane, at: Option<usize>) {
-        let q = self.list.query.clone();
+        if self.saved_list.take().is_some() {
+            self.search = Some((self.list.clone(), self.filters));
+        }
+        self.past = false;
         self.list = Picker::new(pane, at);
-        self.list.query = q;
+
         self.show(0);
         self.work = false;
         self.side_log = false;
@@ -378,10 +478,10 @@ impl Desk {
     }
     pub(crate) fn column_widths(&self, active: bool, w: &Window) -> (f32, f32) {
         if !active {
-            return self.layout.widths(w);
+            return self.layout.fit(self.desk_width(w));
         }
         let d = &self.navigator.dock;
-        let [a, b] = widths(&d.columns, w.viewport_size().width.into(), d.last_side);
+        let [a, b] = widths(&d.columns, self.desk_width(w), d.last_side);
         (a, b)
     }
     pub(crate) fn set_column_width(&mut self, side: usize, width: f32, finish: bool) {
@@ -401,6 +501,10 @@ impl Desk {
         self.nav_save()
     }
     pub(crate) fn setup_dock(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.frame.screen.is_empty() && !self.navigator.dock.mode.is_empty() {
+            return;
+        }
+        let width = self.desk_width(w);
         let roles = Roles::from_nodes(&self.frame.screen).unwrap_or_default();
         let key = roles.key(self.tab_app());
         let nav = &mut self.navigator;
@@ -416,7 +520,6 @@ impl Desk {
                     | source_labels::REHEARSAL => [0.18, 0.25],
                     _ => [0.19, 0.21],
                 };
-                let width = f32::from(w.viewport_size().width);
                 Columns {
                     widths: [
                         (width * left).clamp(196., 550.),
@@ -425,8 +528,20 @@ impl Desk {
                     ..Default::default()
                 }
             });
+            d.unit = directions::Unit::load(&d.columns.step_unit);
+            let start = match d.columns.start_pane.as_str() {
+                "contents" => Pane::Contents,
+                "index" => Pane::Find,
+                _ => Pane::Trail,
+            };
+            if d.saved_list.is_none() {
+                d.list = Picker::new(start, None);
+                d.work = false;
+                d.past = false;
+                d.follow = start == Pane::Contents;
+            }
             if d.roles.mode != roles.mode {
-                d.right = Right::Related
+                d.right = Right::Overview
             }
             if d.columns.spread {
                 d.right = Right::Reader
@@ -446,8 +561,16 @@ impl Desk {
                 if d.query.as_ref().map(|a| a.entity_id()) != Some(input.entity_id()) {
                     return;
                 }
+                if d.saved_list.is_none() {
+                    return;
+                }
+                let query = input.read(cx).value().to_string();
+                if query == d.list.query {
+                    return;
+                }
                 d.list.reset();
-                d.list.query = input.read(cx).value().to_string();
+                d.search_scroll.set_offset(Default::default());
+                d.list.query = query;
                 d.follow = d.list.query.is_empty() && d.list.pane == Pane::Contents;
                 cx.notify();
             })
@@ -467,9 +590,25 @@ impl Desk {
         self.navigator.dock.active = active;
         self.navigator.dock.narrow = f32::from(w.viewport_size().width) < 650.;
         if active {
+            self.navigator.dock.search_inline = self.column_widths(true, w).0 == 0.;
             let previous = self.navigator.dock.mode.clone();
             self.setup_dock(w, cx);
+            // set_value (restoration and some input methods) need not emit
+            // an edit event. Reconcile before computing the candidate list.
+            let d = &mut self.navigator.dock;
+            if d.saved_list.is_some() {
+                if let Some(q) = &d.query {
+                    let value = q.read(cx).value();
+                    if value.as_str() != d.list.query {
+                        d.list.reset();
+                        d.list.query = value.to_string();
+                        d.search_scroll.set_offset(Default::default());
+                    }
+                }
+            }
             self.follow_registered_pair(cx);
+            let state = &self.navigator.dock.overview;
+            self.paper.update(cx, |p, _| p.remember_outline(state));
             if previous != self.navigator.dock.mode {
                 self.nav_configure(cx);
             }
@@ -502,6 +641,8 @@ impl Desk {
         }
         let d = &mut self.navigator.dock;
         d.clear_page(cx);
+        d.peek.reset(cx);
+        d.audit_open = false;
         d.linked = false;
         d.correspondences.clear();
         d.last_pair = None;
@@ -510,10 +651,21 @@ impl Desk {
         let branches = d.browser_state(&self.navigator.index);
         d.unfold(idx, &branches);
         d.list.reset();
+        d.visits.clear();
+        if let Some((p, _)) = &mut d.search {
+            p.reset();
+            p.at = None;
+            p.choices = None;
+        }
+        if let Some(before) = &mut d.saved_list {
+            before.list.reset();
+            before.list.at = None;
+            before.list.choices = None;
+        }
         d.list.at = None;
         d.list.choices = None;
         if matches!(d.list.pane, Pane::Uses | Pane::Related) {
-            d.pick_tab(Pane::Contents, None);
+            d.pick_tab(Pane::Trail, None);
         }
         // Visits retain only persistent addresses. Never reuse old row indices.
         for v in [&mut d.route.at, &mut d.pinned].into_iter().flatten() {
@@ -686,6 +838,34 @@ impl Desk {
         d.surroundings = state.surroundings;
         d.graph = state.graph;
         d.columns = mark.layout.clone();
+        d.unit = directions::Unit::load(&d.columns.step_unit);
+        d.saved_list = None;
+        d.past = d.list.pane == Pane::Marks;
+        if !d.list.query.is_empty() {
+            d.search = Some((d.list.clone(), false));
+            d.list = Picker::new(Pane::Trail, None);
+        }
+        if let Some(q) = &state.search {
+            let mut p = Picker::new(Pane::Find, None);
+            p.query = q.query.clone();
+            p.kind = q.kind;
+            p.position = q.position.min(4);
+            p.period = q.period.min(5);
+            p.scope = match q.scope {
+                1 => Scope::Tabs,
+                2 => Scope::Project,
+                _ => Scope::Here,
+            };
+            p.app = q.app.clone();
+            if mark.body.revision == self.navigator.index.revision {
+                p.offset = q.offset.min(1_000_000);
+                p.selected = q.selected.min(LIMIT - 1);
+                p.expanded = q.expanded;
+                d.search_scroll
+                    .set_offset(gpui_kit::point(px(0.), px(q.scroll.clamp(-1_000_000., 0.))));
+            }
+            d.search = Some((p, q.filters));
+        }
         d.native = mark.native;
         d.view_pin = false;
         d.other = None;
@@ -698,6 +878,7 @@ impl Desk {
             ..Default::default()
         };
         d.right = match state.right.as_str() {
+            "overview" => Right::Overview,
             "comments" => Right::Comments,
             "related" => Right::Related,
             _ if d.route.at.is_some() || d.view_pin || d.columns.spread => Right::Reader,
@@ -761,6 +942,10 @@ impl Desk {
         self.nav_configure(cx);
         cx.notify();
     }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_search(&self) -> bool {
+        self.navigator.dock.saved_list.is_some()
+    }
     #[cfg(test)]
     pub(crate) fn test_reference(&self) -> Option<Site> {
         self.navigator.dock.at().map(|v| v.site)
@@ -768,7 +953,16 @@ impl Desk {
     pub(crate) fn dock_toggle(&self, side: usize, cx: &Cx) -> AnyElement {
         let d = &self.navigator.dock;
         let title = if side == 0 {
-            format!("☰ {}", tr!("v3-paper-contents"))
+            format!(
+                "☰ {}",
+                if d.saved_list.is_some() {
+                    tr!("nav-find")
+                } else if d.list.pane == Pane::Find {
+                    tr!("nav-index")
+                } else {
+                    d.list.pane.title()
+                }
+            )
         } else {
             format!("◫ {}", tr!("nav-side"))
         };
@@ -781,10 +975,19 @@ impl Desk {
                 if w.has_marked_text(cx) || s.paper.read(cx).composing() {
                     return;
                 }
+                let width = s.desk_width(w);
                 let d = &mut s.navigator.dock;
-                let actual = widths(&d.columns, w.viewport_size().width.into(), d.last_side);
+                let actual = widths(&d.columns, width, d.last_side);
                 if actual[side] == 0. && f32::from(w.viewport_size().width) < [610., 650.][side] {
-                    s.show_nav(if side == 0 { Pane::Find } else { Pane::Related }, w, cx);
+                    s.show_nav(
+                        if side == 0 {
+                            Pane::Trail
+                        } else {
+                            Pane::Related
+                        },
+                        w,
+                        cx,
+                    );
                     return;
                 }
                 if actual[side] > 0. && !d.native[side] && !d.columns.notes[2 * side] {
@@ -796,16 +999,21 @@ impl Desk {
             },
         )
     }
-    fn location_button(&self, k: usize, id: &str, cx: &Cx) -> AnyElement {
-        let idx = self.navigator.index.clone();
-        let hint = idx.hint(k);
-        let mut title = idx.topic(k);
-        if id.starts_with("crumb-") && idx.rows[k].kind == Kind::Heading && idx.rows[k].level == 1 {
+    fn destination_title(idx: &Index, k: usize) -> String {
+        let title = idx.topic(k);
+        if idx.rows[k].kind == Kind::Heading && idx.rows[k].level == 1 {
             let number = title.split_whitespace().next().unwrap_or_default();
             if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) {
-                title = tr!("nav-chapter-n", number = number.to_owned());
+                let chapter = tr!("nav-chapter-n", number = number.to_owned());
+                return title.replacen(number, &chapter, 1);
             }
         }
+        title
+    }
+    fn location_button(&self, k: usize, id: &str, cx: &Cx) -> AnyElement {
+        let idx = self.navigator.index.clone();
+        let hover = idx.clone();
+        let title = Self::destination_title(&idx, k);
         let site = idx.rows[k].site;
         div()
             .id(id.to_owned())
@@ -816,9 +1024,11 @@ impl Desk {
             .text_color(rgb(GREEN))
             .hover(|d| d.bg(rgb(SOFT)))
             .child(title)
-            .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-            })
+            .on_hover(cx.listener(move |s, over: &bool, w, cx| {
+                if Arc::ptr_eq(&hover, &s.navigator.index) {
+                    s.peek_hover(k, None, *over, w, cx)
+                }
+            }))
             .on_click(cx.listener(move |s, _, w, cx| {
                 if Arc::ptr_eq(&idx, &s.navigator.index) {
                     if w.modifiers().shift {
@@ -840,7 +1050,7 @@ impl Desk {
             .text_size(px(13.));
         let levels = self
             .nav_here(cx)
-            .map(|i| idx.path(i, false))
+            .map(|i| idx.path(i, true))
             .unwrap_or_default();
         if levels.is_empty() {
             path = path.child(
@@ -885,14 +1095,32 @@ impl Desk {
             idx.topic(i)
         };
         list = list.child(div().font_semibold().text_color(rgb(GREEN)).child(title));
-        let links = idx.targets(i);
+        let mut links = idx.peers(i).to_vec();
+        for j in idx.targets(i) {
+            if !links.contains(&j) {
+                links.push(j)
+            }
+        }
+
         let all = self.navigator.dock.more_links;
+        links.retain(|k| !idx.hidden.contains(k));
         if links.is_empty() {
             list = list.child(label(tr!("nav-no-links")).whitespace_normal())
         } else {
-            list = list.child(label(tr!("nav-outgoing")))
+            list = list.child(btn(
+                "related-all",
+                format!(
+                    "{} {} · {}",
+                    if all { "⌄" } else { "›" },
+                    tr!("nav-outgoing"),
+                    links.len()
+                ),
+                all,
+                cx,
+                |s, _, _| s.navigator.dock.more_links ^= true,
+            ))
         }
-        for &j in links.iter().take(if all { links.len() } else { 5 }) {
+        for &j in links.iter().take(if all { links.len() } else { 0 }) {
             let site = idx.rows[j].site;
             list = list.child(
                 h_flex()
@@ -914,17 +1142,11 @@ impl Desk {
                     )),
             );
         }
-        if links.len() > 5 {
-            list = list.child(btn(
-                "related-all",
-                if all { "⌃" } else { tr!("nav-more-links") },
-                all,
-                cx,
-                |s, _, _| s.navigator.dock.more_links ^= true,
-            ));
-        }
         let target = idx.claim(i).unwrap_or(i);
-        let uses = idx.uses(target).count();
+        let uses = idx
+            .uses(target)
+            .filter(|k| !idx.hidden.contains(k) && Some(*k) != self.navigator.origin)
+            .count();
         if uses > 0 {
             list = list.child(btn(
                 "related-uses",
@@ -968,8 +1190,11 @@ impl Desk {
                     let d = &mut s.navigator.dock;
                     let c = &mut d.columns;
                     c.style = j as u8;
+                    c.sketch_only = false;
                     c.hide_proofs = j == 3;
                     c.hide_answers = j == 3;
+                    c.hide_clues = j == 3;
+                    c.review_answers = false;
                     c.hide_marks = j == 7;
                     c.detail = match j {
                         1 | 4 => 3,
@@ -1029,15 +1254,21 @@ impl Desk {
                     let c = &mut s.navigator.dock.columns;
                     match j {
                         0 => c.hide_marks ^= true,
-                        1 => c.hide_proofs ^= true,
-                        _ => c.hide_answers ^= true,
+                        1 => {
+                            c.sketch_only = false;
+                            c.hide_proofs ^= true
+                        }
+                        _ => {
+                            c.hide_answers ^= true;
+                            c.review_answers = false;
+                        }
                     }
                     s.save_columns();
                     s.nav_configure(cx)
                 },
             ));
         }
-        bar.into_any_element()
+        bar.child(self.peek_controls(cx)).into_any_element()
     }
     pub(crate) fn dock_options(&self, cx: &Cx) -> AnyElement {
         btn(
@@ -1097,10 +1328,17 @@ impl Desk {
             return canvas;
         }
         let mut body = v_flex().flex_1().min_h_0().w_full();
-        if d.journal_open && d.columns.visible[1] && d.narrow {
+        if d.saved_list.is_some() && d.search_inline {
+            body = body.child(div().h(px(220.)).child(self.browser(cx)));
+        } else if d.journal_open && d.columns.visible[1] && d.narrow {
             body = body.child(div().h(px(248.)).child(self.journal_panel(cx)));
         }
-        if d.right == Right::Comments && d.columns.visible[1] && d.narrow && !d.journal_open {
+        if d.saved_list.is_none()
+            && d.right == Right::Comments
+            && d.columns.visible[1]
+            && d.narrow
+            && !d.journal_open
+        {
             body = body.child(div().h(px(240.)).child(self.comment_panel(cx)));
         }
         if d.outline_here {
@@ -1354,7 +1592,12 @@ impl Desk {
                     .into_any_element();
             }
         }
-        body.child(canvas).into_any_element()
+        body.child(canvas)
+            .when(
+                !d.menu && !d.outline_here && !d.routes && !d.see_changes,
+                |b| b.children(self.directions(true, cx)),
+            )
+            .into_any_element()
     }
     pub(crate) fn dock_side(
         &self,
@@ -1368,6 +1611,7 @@ impl Desk {
         let mut tabs = h_flex().w_full().flex_none().flex_wrap().p_1();
         if !left {
             for (k, tab, t) in [
+                (3, Right::Overview, tr!("outline-tab").to_string()),
                 (0, Right::Related, tr!("nav-related").to_string()),
                 (1, Right::Reader, tr!("nav-side").to_string()),
                 (
@@ -1426,12 +1670,20 @@ impl Desk {
             .flatten()
         {
             note
+        } else if !left
+            && d.journal_open
+            && (d.columns.hide_proofs || d.columns.hide_answers || d.columns.hide_clues)
+        {
+            label(tr!("outline-private"))
+                .whitespace_normal()
+                .into_any_element()
         } else if !left && d.journal_open {
             self.journal_panel(cx)
         } else if left {
             self.browser(cx)
         } else {
             match d.right {
+                Right::Overview => self.overview_panel(cx),
                 Right::Comments => self.comment_panel(cx),
                 Right::Related => self.related(cx),
                 Right::Reader => self.reader(width, cx),
@@ -1573,6 +1825,26 @@ mod tests {
         d.view_pin = false;
         assert!(d.at().unwrap().same(&v(4)));
     }
+    #[test]
+    fn default_history_and_explicit_step_preferences() {
+        use directions::Unit;
+        let d = Dock::default();
+        assert_eq!(d.unit, Unit::History);
+        assert_eq!(d.list.pane, Pane::Trail);
+        assert!(d.saved_list.is_none() && !d.past);
+        for unit in [
+            Unit::Chapter,
+            Unit::Subsection,
+            Unit::Practice,
+            Unit::Section,
+            Unit::Core,
+            Unit::Item(Kind::Proof),
+        ] {
+            assert_eq!(Unit::load(&format!("{unit:?}")), unit);
+        }
+        assert_eq!(Unit::load(""), Unit::History);
+    }
+
     #[test]
     fn restore_old_ledger_and_mode_scoped_layout_without_saving_drafts() {
         let mut l: Ledger = serde_json::from_str(r#"{"history":[],"paused":true}"#).unwrap();

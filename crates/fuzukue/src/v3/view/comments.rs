@@ -154,6 +154,7 @@ pub(crate) struct Comments {
     expanded: bool,
     answer: Option<usize>,
     target: Option<Note>,
+    room_targets: HashMap<usize, Note>,
     search: Option<Input>,
     requests: std::collections::HashMap<String, Vec<Note>>,
     draft_stamp: String,
@@ -355,10 +356,16 @@ impl Comments {
         }
         true
     }
-    pub(crate) fn pending(&self, cx: &Cx) -> bool {
+    pub(crate) fn switch_target(&mut self, old: usize, new: usize) {
+        if let Some(note) = self.target.take() {
+            self.room_targets.insert(old, note);
+        }
+        self.target = self.room_targets.remove(&new);
+    }
+    pub(crate) fn pending(&self, cx: &gpui_kit::App) -> bool {
         self.editing
             .as_ref()
-            .is_some_and(|(_, e)| !text(e, cx).trim().is_empty())
+            .is_some_and(|(_, e)| !e.read(cx).text().to_string().trim().is_empty())
     }
 }
 
@@ -878,6 +885,29 @@ impl Desk {
         }
         cx.notify();
     }
+    pub(super) fn outline_comments(&self, body: &str, key: &str, revision: &str) -> Vec<String> {
+        self.comments
+            .entries
+            .iter()
+            .filter(|n| {
+                n.scope == "paragraph"
+                    && n.label == key
+                    && (n.quote == body || !key.is_empty() && !revision.starts_with(&n.edition))
+            })
+            .map(|n| {
+                if !revision.starts_with(&n.edition) {
+                    format!("{} · {}", tr!("outline-comment"), tr!("outline-review"))
+                } else {
+                    format!(
+                        "{} · {}{}",
+                        tr!("outline-comment"),
+                        crate::waypoints::excerpt(&n.body, 90),
+                        if n.resolved { " ✓" } else { "" }
+                    )
+                }
+            })
+            .collect()
+    }
     pub(crate) fn comment_count(&self) -> usize {
         self.comments.entries.iter().filter(|n| !n.resolved).count()
     }
@@ -1082,6 +1112,13 @@ impl Desk {
                         .aria_label(tr!("nav-find-comments")),
                 ),
             );
+        }
+        // Existing notes may quote a hidden proof or an answer from another
+        // page. Keep drafting available, but do not offer these notes for reuse.
+        if self.study_restricted() {
+            return list
+                .child(label(tr!("outline-private")).whitespace_normal())
+                .into_any_element();
         }
         let indices: Vec<_> = c
             .entries

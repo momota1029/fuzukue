@@ -149,7 +149,15 @@ impl Render for Detached {
         ] {
             let enabled =
                 self.renderer.is_some() && self.route.destination(action, self.count).is_some();
-            let button = div().id(symbol).px_3().rounded_md().child(symbol);
+            let prefix = match action {
+                TurnPage::Go(_) => symbol.to_owned(),
+                _ => format!("{} {symbol}", tr!("nav-trail")),
+            };
+            let caption = self.route.destination(action, self.count).map_or_else(
+                || symbol.to_owned(),
+                |p| format!("{prefix} p.{}", p.page + 1),
+            );
+            let button = div().id(symbol).px_2().rounded_md().child(caption);
             bar = bar.child(if enabled {
                 button
                     .cursor_pointer()
@@ -475,7 +483,7 @@ impl Desk {
     }
     pub(super) fn full_comparison(&self, center: bool, cx: &Cx) -> AnyElement {
         let d = &self.navigator.dock;
-        if self.navigator.index.masks != (false, false) {
+        if self.navigator.index.masks != (false, false) || self.navigator.index.mask_clues {
             return btn(
                 "masked-comparison",
                 tr!("nav-study-compare"),
@@ -551,7 +559,7 @@ impl Desk {
             .into_any_element()
     }
     pub(super) fn change_panel(&self, cx: &Cx) -> AnyElement {
-        if self.navigator.index.masks != (false, false) {
+        if self.navigator.index.masks != (false, false) || self.navigator.index.mask_clues {
             return label(tr!("nav-study-compare")).into_any_element();
         }
         let Some(before) = self.previous_source.as_ref() else {
@@ -741,7 +749,7 @@ impl Desk {
             d.at()?;
             let i = self.side_index(cx)?;
             let r = &self.navigator.index.rows[i];
-            if r.concealed() && !d.reveal {
+            if (r.clue || r.concealed()) && !d.reveal && !d.columns.study_visible(r.clue) {
                 return None;
             }
             d.page.unwrap_or(r.site.page)
@@ -795,14 +803,25 @@ impl Desk {
     fn reference_controls(&self, cx: &Cx) -> AnyElement {
         let d = &self.navigator.dock;
         let mut row = h_flex().flex_wrap().flex_none();
-        for (next, sym, ok) in [
-            (false, "←", !d.route.past.is_empty()),
-            (true, "→", !d.route.future.is_empty()),
+        for (next, sym, dest) in [
+            (false, "↩", d.route.past.back()),
+            (true, "↪", d.route.future.last()),
         ] {
-            if ok {
+            if let Some(v) = dest {
                 row = row.child(btn(
                     &format!("side-{sym}"),
-                    sym,
+                    format!(
+                        "{} {sym} {}",
+                        tr!("nav-trail"),
+                        short(
+                            if self.study_restricted() {
+                                tr!("peek-protected")
+                            } else {
+                                v.safe_name()
+                            },
+                            14
+                        )
+                    ),
                     false,
                     cx,
                     move |s, _, _| s.navigator.dock.shift(next),
@@ -813,7 +832,17 @@ impl Desk {
             row = row
                 .child(btn(
                     "fixed",
-                    format!("● {}", short(v.safe_name(), 12)),
+                    format!(
+                        "● {}",
+                        short(
+                            if self.study_restricted() {
+                                tr!("peek-protected")
+                            } else {
+                                v.safe_name()
+                            },
+                            12
+                        )
+                    ),
                     d.view_pin,
                     cx,
                     |s, _, _| {
@@ -867,7 +896,7 @@ impl Desk {
                 if let Some(page) = page.filter(|p| *p < self.pages) {
                     tools = tools.child(btn(
                         &format!("ref-page-{caption}"),
-                        caption,
+                        format!("{caption} p.{}", page + 1),
                         false,
                         cx,
                         move |s, _, _| s.navigator.dock.page = Some(page),
@@ -992,7 +1021,7 @@ impl Desk {
             .gap_1()
             .child(self.reference_controls(cx))
             .child(line());
-        if idx.masks != (false, false) && (d.paper_view || d.columns.spread) {
+        if (idx.masks != (false, false) || idx.mask_clues) && (d.paper_view || d.columns.spread) {
             return root
                 .child(btn(
                     "study-close-page",
@@ -1027,6 +1056,11 @@ impl Desk {
             .overflow_y_scroll()
             .gap_2()
             .p_1();
+        if self.study_restricted() && d.other.is_some() && !d.view_pin {
+            return root
+                .child(label(tr!("nav-study-compare")))
+                .into_any_element();
+        }
         if let Some(e) = d.other.as_ref().filter(|_| !d.view_pin) {
             let entry = e.clone();
             let mut controls = h_flex().flex_wrap().flex_none();
@@ -1043,7 +1077,7 @@ impl Desk {
                             let r = adj.clone();
                             controls = controls.child(btn(
                                 &format!("external-{symbol}"),
-                                symbol,
+                                format!("{symbol} {}", short(&r.title, 15)),
                                 false,
                                 cx,
                                 move |s, _, _| {
@@ -1101,7 +1135,11 @@ impl Desk {
                     .child(label(if v.file == self.file {
                         tr!("nav-choose").into()
                     } else {
-                        v.safe_name().to_owned()
+                        if self.study_restricted() {
+                            tr!("peek-protected").to_owned()
+                        } else {
+                            v.safe_name().to_owned()
+                        }
                     }))
                     .child(btn(
                         "saved-open",
@@ -1116,7 +1154,15 @@ impl Desk {
                 .into_any_element();
         };
         let r = &idx.rows[i];
-        let hidden = r.concealed() && !d.reveal;
+        if idx.hidden.contains(&i) {
+            return root
+                .child(
+                    list.child(label(idx.topic(i)))
+                        .child(label(tr!("peek-protected"))),
+                )
+                .into_any_element();
+        }
+        let hidden = (r.clue || r.concealed()) && !d.reveal && !d.columns.study_visible(r.clue);
         let following = d.at().is_none();
         list = list.child(label(format!(
             "{} · p.{}",
@@ -1128,10 +1174,18 @@ impl Desk {
             r.site.page + 1
         )));
         if hidden {
+            list = list.child(div().text_sm().font_semibold().child(idx.topic(i)));
+            for &j in idx.peers(i) {
+                list = list.child(self.location_button(j, &format!("answer-peer-{j}"), cx));
+            }
             return root
                 .child(list.child(btn(
                     "show-answer",
-                    tr!("nav-answer"),
+                    if r.clue {
+                        tr!("nav-hint")
+                    } else {
+                        tr!("nav-answer")
+                    },
                     false,
                     cx,
                     move |s, _, cx| {
@@ -1145,8 +1199,31 @@ impl Desk {
         if !section.is_empty() && r.kind != Kind::Heading {
             list = list.child(label(section));
         }
-        let (title, content) = r.reading_parts();
-        if !title.is_empty() {
+        let full = idx;
+        let (title, content) = if d.reveal && (r.concealed() || r.clue) {
+            full.rows[i].reading_parts()
+        } else {
+            r.reading_parts()
+        };
+        if r.kind == Kind::Heading {
+            let intro = if d.reveal {
+                full.intro(i, true)
+            } else {
+                idx.intro(i, d.columns.study_visible(r.clue))
+            };
+            if !title.is_empty() {
+                list = list.child(
+                    div()
+                        .font_semibold()
+                        .text_color(rgb(GREEN))
+                        .child(title.clone()),
+                );
+            }
+            if !intro.is_empty() {
+                list = list.child(div().text_sm().child(intro));
+            }
+        }
+        if !title.is_empty() && r.kind != Kind::Heading {
             list = list.child(div().font_semibold().text_color(rgb(GREEN)).child(title));
         }
         if d.surroundings {
@@ -1154,7 +1231,7 @@ impl Desk {
                 .iter()
                 .rev()
                 .find(|p| p.role == Role::Body)
-                .filter(|p| !p.concealed())
+                .filter(|p| !p.concealed() && !p.clue)
             {
                 list = list.child(
                     div()
@@ -1171,7 +1248,7 @@ impl Desk {
             if let Some(next) = idx.rows[i + 1..]
                 .iter()
                 .find(|p| p.role == Role::Body)
-                .filter(|p| !p.concealed())
+                .filter(|p| !p.concealed() && !p.clue)
             {
                 list = list.child(
                     div()
@@ -1427,7 +1504,7 @@ impl Desk {
                         .id(("incoming", j))
                         .text_sm()
                         .cursor_pointer()
-                        .child(format!("{}  ↘", short(&idx.rows[j].safe_caption(), 34)))
+                        .child(format!("{}  ↘", short(&idx.topic(j), 48)))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             if Arc::ptr_eq(&edition, &s.navigator.index) {
                                 s.navigate_to(None, site, w, cx)
@@ -1439,22 +1516,15 @@ impl Desk {
                 graph.child(
                     div()
                         .font_semibold()
-                        .child(format!("● {}", short(&r.safe_caption(), 30))),
+                        .child(format!("● {}", short(&idx.topic(i), 44))),
                 ),
             );
         }
         let mut unique = HashSet::new();
         for j in links.into_iter().filter(|&j| j != i && unique.insert(j)) {
             let linked = &idx.rows[j];
-            let title = if linked.concealed() {
-                tr!("nav-answer").into()
-            } else if linked.section.contains(source_labels::HINT)
-                || linked.section.contains("Hint")
-            {
-                tr!("nav-hint").into()
-            } else {
-                linked.caption()
-            };
+            let title = idx.topic(j);
+            let hover = idx.clone();
             let edition = idx.clone();
             let side = idx.clone();
             list = list.child(
@@ -1463,6 +1533,11 @@ impl Desk {
                     .child(
                         div()
                             .id(("side-link", j))
+                            .on_hover(cx.listener(move |s, over: &bool, w, cx| {
+                                if Arc::ptr_eq(&hover, &s.navigator.index) {
+                                    s.peek_hover(j, None, *over, w, cx)
+                                }
+                            }))
                             .flex_1()
                             .min_w_0()
                             .cursor_pointer()

@@ -206,12 +206,16 @@ pub struct Host {
 }
 impl Host {
     pub fn launch(var: &str, args: &[&str]) -> Result<Self> {
+        Self::launch_canvas(var, args, false)
+    }
+    fn launch_canvas(var: &str, args: &[&str], reader: bool) -> Result<Self> {
         let exe = std::env::var_os(var).with_context(|| format!("{var} が未設定"))?;
         let mut cmd = Command::new(exe);
         // Keep the pipe open until read_reply finishes. If an editor
         // terminates the sync CLI mid-request, EOF also stops its canvas.
         if var == "FUZUKUE_YUMARK_CANVAS" {
             cmd.env("YUMARK_EXIT_ON_STDIN_CLOSE", "1");
+            cmd.env("YUMARK_READER_LABELS", if reader { "1" } else { "0" });
         }
         #[cfg(windows)]
         {
@@ -294,6 +298,7 @@ struct Session {
 }
 #[derive(Default)]
 pub struct Composer {
+    reader_labels: bool,
     session: Option<Session>,
     fonts: Option<String>,
     batch: bool,
@@ -314,6 +319,12 @@ fn normalized_files(file: &str, source: &str, inputs: &Files) -> Files {
 }
 
 impl Composer {
+    pub fn reader() -> Self {
+        Self {
+            reader_labels: true,
+            ..Self::default()
+        }
+    }
     /// Use an alternate bundle for this session only. Other open
     /// manuscripts retain their own font metrics and page offsets.
     pub fn with_fonts(path: String) -> Self {
@@ -423,7 +434,11 @@ impl Composer {
                 .clone()
                 .or_else(|| std::env::var("YUMARK_FONTS").ok())
                 .context("YUMARK_FONTS が未設定")?;
-            let host = Host::launch("FUZUKUE_YUMARK_CANVAS", &[crate::leaf(file), &fonts, ""])?;
+            let host = Host::launch_canvas(
+                "FUZUKUE_YUMARK_CANVAS",
+                &[crate::leaf(file), &fonts, ""],
+                self.reader_labels && !self.batch,
+            )?;
             self.session = Some(Session {
                 host: if self.batch { host.for_batch() } else { host },
                 entry: file.to_owned(),

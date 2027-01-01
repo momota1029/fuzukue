@@ -30,6 +30,7 @@ mod format;
 mod palette;
 #[path = "stack.rs"]
 mod stack;
+pub(crate) use stack::Trail;
 #[path = "words.rs"]
 mod words;
 
@@ -54,6 +55,7 @@ pub enum Action {
     FollowedLink,
     Comments,
     Scrolled,
+    Peek(usize, fuzukue_v3::PreviewSite, bool),
     Inspect(fuzukue_v3::PreviewSite, bool),
     Alongside(fuzukue_v3::PreviewSite),
 }
@@ -273,6 +275,18 @@ impl Paper {
         }
     }
 
+    pub(super) fn preview_hover(
+        &self,
+        index: &std::sync::Arc<crate::waypoints::Index>,
+        i: usize,
+        site: fuzukue_v3::PreviewSite,
+        over: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.no_hover && std::sync::Arc::ptr_eq(index, &self.index) && self.links_ready(cx) {
+            cx.emit(Action::Peek(i, site, over))
+        }
+    }
     pub fn focus_source(&mut self, cx: &mut Context<Self>) {
         self.stack.visit = None;
         self.stack.screen = None;
@@ -1357,6 +1371,7 @@ impl Paper {
                 page.width_pt,
                 page.height_pt,
                 (!self.no_hover).then_some(&self.index),
+                cx,
             ));
         }
         let press = area.clone();

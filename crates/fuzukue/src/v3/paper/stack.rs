@@ -20,6 +20,8 @@ const NEIGHBOUR_WIDTH: u32 = 1152;
 
 #[derive(Clone, Copy)]
 struct Reveal {
+    // A return should preserve the vertical context, even after a resize.
+    position: Option<(f32, f32)>,
     site: PreviewSite,
     explicit: bool,
     shown: Option<Instant>,
@@ -29,6 +31,9 @@ impl Reveal {
     // In-page coordinates are fractions. Keep a visible line in place
     // during autosave. Leave space for the statement below a link destination.
     fn scroll(self, step: f32, top: f32, height: f32) -> Option<f32> {
+        if let Some((old_top, old_step)) = self.position {
+            return Some((old_top * step / old_step).max(0.));
+        }
         let page = step * self.site.page as f32;
         let first = page + self.site.top * (step - GAP);
         let last = page + self.site.bottom * (step - GAP);
@@ -123,16 +128,37 @@ impl Band {
     }
 }
 
+// The selection belongs to the end we are returning to. Swap it on each
+// traversal so a later selection at the destination also survives Forward.
+// Entries are only usable with the same text and printed map.
+#[derive(Clone)]
+struct LinkStep {
+    position: Option<(f32, f32)>,
+    citation: bool,
+    overview: crate::waypoints::OverviewState,
+    sites: (PreviewSite, PreviewSite),
+    selection: (std::ops::Range<usize>, bool),
+}
+/// An explicit handoff is a boundary between two local paths. Only the
+/// navigation data travels with it, never rasters, buffers or undo state.
+#[derive(Clone, Default)]
+pub(crate) struct Trail {
+    history: std::collections::VecDeque<LinkStep>,
+    forward: Vec<LinkStep>,
+    last: Option<(PreviewSite, PreviewSite)>,
+}
 #[derive(Default)]
 pub(super) struct Stack {
+    overview: crate::waypoints::OverviewState,
+    restored: bool,
     pages: BTreeMap<usize, Page>,
     band: Band,
     step: f32,
     previous_scroll: Option<Pixels>,
     jump: Option<usize>,
     reveal: Option<Reveal>,
-    history: std::collections::VecDeque<(PreviewSite, PreviewSite)>,
-    forward: Vec<(PreviewSite, PreviewSite)>,
+    history: std::collections::VecDeque<LinkStep>,
+    forward: Vec<LinkStep>,
     last_route: Option<(PreviewSite, PreviewSite)>,
     // Only a viewport change can request focus. Background work finishing
     // must not steal it from a page the writer just clicked or edited.
@@ -232,17 +258,103 @@ impl Paper {
                 .is_some_and(|p| self.matches_page_source(p, cx))
     }
 
-    fn remember_link(&mut self, site: PreviewSite, target: PreviewSite) {
+    fn link_selection(&self, cx: &App) -> (std::ops::Range<usize>, bool) {
+        let input = self.input.read(cx);
+        (input.selected_range(), input.is_selection_reversed())
+    }
+    fn select_link(&mut self, selection: (std::ops::Range<usize>, bool), cx: &mut Context<Self>) {
+        if self.link_selection(cx) != selection {
+            self.input.update(cx, |input, cx| {
+                input.set_selected_range_with_direction(selection.0, selection.1, cx)
+            });
+        }
+    }
+    pub fn position(&self) -> Option<(f32, f32)> {
+        let b = self.last_bounds.get()?;
+        let p = self.page.as_ref()?;
+        let height = f32::from(b.size.height);
+        let step = height + GAP;
+        let top = f32::from(self.scroll.bounds().top() - b.top()) + p.index as f32 * step;
+        (height > 0. && self.scroll.bounds().size.height > px(0.)).then_some((top, step))
+    }
+    pub fn restore_site(
+        &mut self,
+        site: PreviewSite,
+        position: Option<(f32, f32)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reveal(site, true, w, cx) {
+            if let Some(m) = &mut self.stack.reveal {
+                m.position = position;
+            }
+        }
+    }
+    pub(crate) fn trail(&self, with_future: bool) -> Trail {
+        Trail {
+            history: self.stack.history.clone(),
+            forward: if with_future {
+                self.stack.forward.clone()
+            } else {
+                Vec::new()
+            },
+            last: self.stack.last_route,
+        }
+    }
+    pub(crate) fn restore_trail(&mut self, t: Trail) {
+        self.stack.history = t.history;
+        self.stack.forward = t.forward;
+        self.stack.last_route = t.last;
+        self.stack.restored = false;
+    }
+    pub fn return_path(&self) -> impl Iterator<Item = (PreviewSite, PreviewSite, bool)> + '_ {
+        self.stack
+            .history
+            .iter()
+            .rev()
+            .map(|s| (s.sites.0, s.sites.1, s.citation))
+    }
+    fn remember_link(
+        &mut self,
+        site: PreviewSite,
+        target: PreviewSite,
+        position: Option<(f32, f32)>,
+        citation: bool,
+        cx: &App,
+    ) {
         self.stack.last_route = Some((site, target));
+        if site == target
+            || self
+                .stack
+                .history
+                .back()
+                .is_some_and(|step| step.sites == (site, target) && step.citation == citation)
+        {
+            return;
+        }
         self.stack.forward.clear();
         if self.stack.history.len() >= 64 {
             self.stack.history.pop_front();
         }
-        self.stack.history.push_back((site, target));
+        self.stack.history.push_back(LinkStep {
+            position,
+            citation,
+            overview: self.stack.overview.clone(),
+            sites: (site, target),
+            selection: self.link_selection(cx),
+        });
     }
 
     pub fn edition(&self) -> Option<u64> {
         Some(self.page.as_ref()?.features.revision)
+    }
+    pub fn remember_outline(&mut self, state: &crate::waypoints::OverviewState) {
+        if !self.stack.restored && self.stack.overview != *state {
+            self.stack.overview = state.clone()
+        }
+    }
+    pub fn take_outline(&mut self) -> Option<crate::waypoints::OverviewState> {
+        std::mem::take(&mut self.stack.restored).then(|| self.stack.overview.clone())
     }
     pub fn route(&self) -> Option<(PreviewSite, PreviewSite)> {
         self.stack.last_route
@@ -309,7 +421,12 @@ impl Paper {
         })
     }
     pub fn reading_settings(&mut self, c: crate::waypoints::Columns, marks: Vec<Range<usize>>) {
-        if (c.hide_proofs, c.hide_answers) != (self.reading.hide_proofs, self.reading.hide_answers)
+        if (c.hide_proofs, c.hide_answers, c.hide_clues)
+            != (
+                self.reading.hide_proofs,
+                self.reading.hide_answers,
+                self.reading.hide_clues,
+            )
         {
             self.revealed.clear()
         }
@@ -351,7 +468,14 @@ impl Paper {
                         K::Definition | K::Statement | K::Exercise | K::Proof
                     ) {
                     idx.major_heading(i)
-                } else if row.role == Role::Use && c.detail >= 2 {
+                } else if row.role == Role::Use
+                    && c.detail >= 2
+                    && !row
+                        .link_text
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with(['←', '↑']) || s.ends_with('→'))
+                {
+                    // Directional controls already contain the destination.
                     idx.target(i)
                         .filter(|&k| idx.major_heading(i) != idx.major_heading(k) || c.detail == 3)
                 } else {
@@ -384,7 +508,7 @@ impl Paper {
                 let to = idx.rows[j].site;
                 let origin = site;
                 let key = idx.revision.clone();
-                let hint = idx.hint(j);
+                let edition = idx.clone();
                 items.push(
                     div()
                         .id(("paper-section", i))
@@ -399,9 +523,9 @@ impl Paper {
                         )
                         .cursor_pointer()
                         .child(label)
-                        .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                        })
+                        .on_hover(cx.listener(move |s, over: &bool, _, cx| {
+                            s.preview_hover(&edition, j, origin, *over, cx)
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -417,6 +541,81 @@ impl Paper {
                         )
                         .into_any_element(),
                 );
+            }
+        }
+        // A transient reader control in the outer margin. The document and
+        // the printed links keep their original geometry and page numbers.
+        if let Some(&(from, to)) = self
+            .stack
+            .history
+            .back()
+            .filter(|t| t.citation)
+            .map(|t| &t.sites)
+        {
+            if let Some(k) = idx.nearest(to).map(|k| idx.paragraph(k)) {
+                let id = idx.rows[k].id;
+                let proof = idx.proof_map.get(&k).and_then(|p| p.first()).copied();
+                let mut members = std::collections::HashSet::from([id]);
+                if let Some(j) = proof {
+                    members.insert(idx.rows[j].id);
+                    members.extend(
+                        idx.proof_members
+                            .iter()
+                            .filter_map(|(&m, &owner)| (owner == j).then(|| idx.rows[m].id)),
+                    );
+                }
+                let end = idx
+                    .bands
+                    .iter()
+                    .flat_map(|(_, bands)| bands.iter())
+                    .filter(|(p, _)| members.contains(p))
+                    .map(|(_, s)| *s)
+                    .max_by(|a, b| a.page.cmp(&b.page).then(a.bottom.total_cmp(&b.bottom)))
+                    .unwrap_or(idx.rows[k].site);
+                if n == end.page {
+                    let top = (end.bottom / y + 0.004).min(0.96);
+                    let left = idx
+                        .bands
+                        .get(&n)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(_, b)| b.bottom >= top * y && b.top <= (top + 0.05) * y)
+                        .map(|(_, b)| b.right / x + 0.008)
+                        .fold(0.85_f32, f32::max);
+                    if left <= 0.93 {
+                        let title = idx.return_title(from);
+                        items.push(
+                            div()
+                                .id("return-after-item")
+                                .absolute()
+                                .left(relative(left))
+                                .right_0()
+                                .top(relative(top))
+                                .rounded_md()
+                                .py_1()
+                                .bg(tone.color(0xe2f3ec, 0x27443b))
+                                .text_color(tone.color(0x126759, 0xade4d6))
+                                .text_size(px(12.))
+                                .truncate()
+                                .cursor_pointer()
+                                .child(format!("↩ {}", title))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |p, _, w, cx| {
+                                        cx.stop_propagation();
+                                        if p.stack
+                                            .history
+                                            .back()
+                                            .is_some_and(|s| s.sites == (from, to))
+                                        {
+                                            p.return_to_link(w, cx);
+                                        }
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
             }
         }
         // Emphasize only the literal, contiguous source of a named definition.
@@ -506,12 +705,11 @@ impl Paper {
                 );
             }
         }
-        if c.hide_answers || c.hide_proofs {
+        if c.hide_answers || c.hide_proofs || c.hide_clues {
             for &(id, b) in idx.bands.get(&n).into_iter().flatten() {
                 let Some(&i) = idx.by_id.get(&id) else {
                     continue;
                 };
-                let r = &idx.rows[i];
                 if !idx.hidden.contains(&i) {
                     continue;
                 }
@@ -553,15 +751,7 @@ impl Paper {
                         .text_size(px(11.))
                         .text_center()
                         .cursor_pointer()
-                        .child(format!(
-                            "{} · {}",
-                            if r.kind == K::Proof {
-                                tr!("nav-proof")
-                            } else {
-                                tr!("nav-answer-kind")
-                            },
-                            tr!("nav-reveal")
-                        ))
+                        .child(format!("{} · {}", idx.topic(i), tr!("nav-reveal")))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, _, _, cx| {
@@ -637,10 +827,11 @@ impl Paper {
             top: y,
             bottom: y,
         };
+        let position = self.position();
         if !self.reveal(site, true, w, cx) {
             return false;
         }
-        self.remember_link(from, site);
+        self.remember_link(from, site, position, false, cx);
         cx.emit(Action::FollowedLink);
         true
     }
@@ -650,7 +841,7 @@ impl Paper {
     }
 
     pub fn steps_back(&self) -> impl Iterator<Item = PreviewSite> + '_ {
-        self.stack.history.iter().rev().map(|(from, _)| *from)
+        self.stack.history.iter().rev().map(|step| step.sites.0)
     }
     pub fn return_to_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.retrace(1, w, cx)
@@ -659,20 +850,72 @@ impl Paper {
         if count == 0 || w.has_marked_text(cx) || !self.can_return(cx) {
             return;
         }
-        let Some(&(site, to)) = self.stack.history.iter().rev().nth(count - 1) else {
+        let Some((site, to)) = self
+            .stack
+            .history
+            .iter()
+            .rev()
+            .nth(count - 1)
+            .map(|step| step.sites)
+        else {
             return;
         };
+        let mut position = self.position();
         if self.reveal(site, true, w, cx) {
+            let mut selection = self.link_selection(cx);
             for _ in 0..count {
-                if let Some(pair) = self.stack.history.pop_back() {
-                    self.stack.forward.push(pair);
+                if let Some(mut step) = self.stack.history.pop_back() {
+                    std::mem::swap(&mut position, &mut step.position);
+                    std::mem::swap(&mut selection, &mut step.selection);
+                    std::mem::swap(&mut self.stack.overview, &mut step.overview);
+                    self.stack.restored = true;
+                    self.stack.forward.push(step);
                 }
             }
+            if let Some(m) = &mut self.stack.reveal {
+                m.position = position;
+            }
+            self.select_link(selection, cx);
             self.stack.last_route = Some((to, site));
             cx.emit(Action::FollowedLink);
         }
     }
 
+    // The renderer may allocate a new source Arc after switching files.
+    // Restore just the route when text, printed targets and geometry match.
+    // Cached rasters still require strict identity in same_book.
+    pub fn show_edition(
+        &mut self,
+        page: Page,
+        revision: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let same = !revision.is_empty()
+            && self.index.revision == revision
+            && self.page.as_ref().is_some_and(|old| {
+                old.count == page.count
+                    && old.width_pt == page.width_pt
+                    && old.height_pt == page.height_pt
+                    && old.source == page.source
+            });
+        let route = same.then(|| {
+            (
+                std::mem::take(&mut self.stack.history),
+                std::mem::take(&mut self.stack.forward),
+                self.stack.last_route,
+            )
+        });
+        self.show(page, w, cx);
+        if let Some((past, future, last)) = route {
+            self.stack.history = past;
+            self.stack.forward = future;
+            self.stack.last_route = last;
+        }
+    }
+    pub fn next_link(&self) -> Option<PreviewSite> {
+        self.stack.forward.last().map(|step| step.sites.1)
+    }
     pub fn can_forward(&self, cx: &App) -> bool {
         !self.stack.forward.is_empty() && self.links_ready(cx)
     }
@@ -681,12 +924,21 @@ impl Paper {
         if w.has_marked_text(cx) || !self.can_forward(cx) {
             return;
         }
-        if let Some(&(from, to)) = self.stack.forward.last() {
-            if self.reveal(to, true, w, cx) {
-                self.stack.forward.pop();
-                self.stack.history.push_back((from, to));
-                self.stack.last_route = Some((from, to));
+        if let Some(mut step) = self.stack.forward.pop() {
+            let position = self.position();
+            if self.reveal(step.sites.1, true, w, cx) {
+                if let Some(m) = &mut self.stack.reveal {
+                    m.position = std::mem::replace(&mut step.position, position);
+                }
+                let target = std::mem::replace(&mut step.selection, self.link_selection(cx));
+                self.select_link(target, cx);
+                std::mem::swap(&mut self.stack.overview, &mut step.overview);
+                self.stack.restored = true;
+                self.stack.last_route = Some(step.sites);
+                self.stack.history.push_back(step);
                 cx.emit(Action::FollowedLink);
+            } else {
+                self.stack.forward.push(step);
             }
         }
     }
@@ -730,7 +982,7 @@ impl Paper {
             point,
             (page.width_pt, page.height_pt),
             event.modifiers.platform,
-            self.stack.history.back().map(|(from, _)| *from),
+            self.stack.history.back().map(|step| step.sites.0),
         );
         // PDF link destinations can be a point in the margin. For a
         // known printed use, reveal the actual glyphs in the same edition.
@@ -772,7 +1024,7 @@ impl Paper {
             }
         }
         match action {
-            Some(ReferenceAction::Go(from, to)) => self.navigate(from, to, w, cx),
+            Some(ReferenceAction::Go(from, to)) => self.navigate_kind(from, to, true, w, cx),
             Some(ReferenceAction::Choose(from, menu)) => {
                 self.first_press = None;
                 self.choose_reference(from, menu, w, cx);
@@ -789,11 +1041,33 @@ impl Paper {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.navigate_kind(from, to, false, w, cx)
+    }
+
+    fn navigate_kind(
+        &mut self,
+        from: PreviewSite,
+        to: PreviewSite,
+        printed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let position = self.position();
+        let citation = printed
+            && self.index.nearest(from).is_some_and(|i| {
+                let r = &self.index.rows[i];
+                r.role == crate::waypoints::Role::Use
+                    && r.site == from
+                    && !r
+                        .link_text
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with(['←', '↑']) || s.ends_with('→'))
+            });
         if !self.reveal(to, true, w, cx) {
             return false;
         }
         self.motion = Motion::default();
-        self.remember_link(from, to);
+        self.remember_link(from, to, position, citation, cx);
         self.first_press = None;
         cx.emit(Action::FollowedLink);
         true
@@ -899,6 +1173,7 @@ impl Paper {
             return false;
         }
         self.stack.reveal = Some(Reveal {
+            position: None,
             site,
             explicit,
             shown: None,
@@ -921,7 +1196,7 @@ impl Paper {
         let start = Instant::now();
         mark.shown = Some(start);
         cx.spawn(async move |paper, cx| {
-            smol::Timer::after(Duration::from_millis(2100)).await;
+            smol::Timer::after(Duration::from_millis(1250)).await;
             let _ = paper.update(cx, |p, cx| {
                 if p.stack.reveal.is_some_and(|m| m.shown == Some(start)) {
                     p.stack.reveal = None;
@@ -1089,6 +1364,7 @@ impl Paper {
                         p.width_pt,
                         p.height_pt,
                         (!self.no_hover).then_some(&self.index),
+                        cx,
                     ));
                 }
                 let area = Area::default();
@@ -1304,6 +1580,7 @@ mod tests {
     #[test]
     fn a_distant_line_is_centered_once_and_does_not_pull_on_autosave() {
         let mut reveal = Reveal {
+            position: None,
             site: PreviewSite {
                 page: 312,
                 left: 0.3,
@@ -1321,6 +1598,24 @@ mod tests {
         assert_eq!(reveal.scroll(1016., y - 50., 500.), None);
         assert_eq!(reveal.scroll(1016., 0., 500.), Some(y));
     }
+    #[test]
+    fn restored_position_preserves_the_readers_viewport() {
+        let mark = Reveal {
+            position: Some((345., 800.)),
+            shown: None,
+            explicit: true,
+            site: PreviewSite {
+                page: 0,
+                top: 0.8,
+                bottom: 0.81,
+                left: 0.,
+                right: 0.3,
+            },
+        };
+        assert_eq!(mark.scroll(800., 0., 540.), Some(345.));
+        assert_eq!(mark.scroll(400., 0., 500.), Some(172.5));
+    }
+
     #[test]
     fn page_boundary_has_both_pages_and_a_small_working_set() {
         let first = Band::new(428, 1000., 0., 730.);
@@ -1397,12 +1692,18 @@ fn paper_link_click_and_return_leave_editor_and_history_intact() {
             assert_eq!(p.page.as_ref().unwrap().index, 1);
             assert_eq!(p.stack.history.len(), 1);
             assert_eq!(p.stack.reveal.unwrap().site.top, 40. / 250.);
+            let previous = p.link_selection(cx);
+            p.input.update(cx, |e, cx| {
+                e.set_selected_range_with_direction(1..3, true, cx)
+            });
             p.return_to_link(w, cx);
+            assert_eq!(p.link_selection(cx), previous);
             assert_eq!(p.page.as_ref().unwrap().index, 0);
             assert_eq!(p.stack.reveal.unwrap().site.top, 10. / 250.);
             assert!(!p.can_return(cx));
             assert!(p.can_forward(cx));
             p.forward_link(w, cx);
+            assert_eq!(p.link_selection(cx), (1..3, true));
             assert_eq!(p.page.as_ref().unwrap().index, 1);
             assert_eq!(p.stack.reveal.unwrap().site.top, 40. / 250.);
             assert!(!p.can_forward(cx));
@@ -1421,6 +1722,30 @@ fn paper_link_click_and_return_leave_editor_and_history_intact() {
             assert_eq!(p.page.as_ref().unwrap().index, 0);
             assert!(!p.can_return(cx));
             assert_eq!(p.input.read(cx).text().to_string(), "test");
+            // Traversing several steps swaps the snapshots in order. A
+            // duplicate activation must not require another Back.
+            let mut source = heading;
+            source.page = 0;
+            for i in 0..6 {
+                let mut target = source;
+                target.top += 1.;
+                target.bottom += 1.;
+                p.input
+                    .update(cx, |e, cx| e.set_selected_range(i % 4..i % 4, cx));
+                assert!(p.visit(Some(source), target, w, cx));
+                assert!(p.visit(Some(source), target, w, cx));
+                source = target;
+            }
+            assert_eq!(p.steps_back().count(), 6);
+            p.retrace(6, w, cx);
+            assert!(!p.can_return(cx));
+            assert_eq!(p.link_selection(cx).0, 0..0);
+            for i in 0..6 {
+                p.forward_link(w, cx);
+                assert_eq!(p.steps_back().count(), i + 1);
+                assert_eq!(p.route().unwrap().1.top, 26. + i as f32);
+            }
+            p.retrace(6, w, cx);
             let mut e = MouseDownEvent {
                 click_count: 1,
                 ..Default::default()
@@ -1542,9 +1867,15 @@ write_japanese(running="手引", manuscript::get())
             for row in [local, first] {
                 let right = ((row.right - 1.) / size.0, (row.top + 2.) / size.1);
                 assert!(p.follow_link(0, right, &click, w, cx));
-                assert_eq!(p.stack.history.back(), Some(&(row, body)));
+                assert_eq!(
+                    p.stack.history.back().map(|step| &step.sites),
+                    Some(&(row, body))
+                );
                 assert!(p.follow_link(0, position(body), &click, w, cx));
-                assert_eq!(p.stack.history.back(), Some(&(body, row)));
+                assert_eq!(
+                    p.stack.history.back().map(|step| &step.sites),
+                    Some(&(body, row))
+                );
             }
             assert!(p.follow_link(0, position(theorem), &click, w, cx));
             assert!(w.has_active_dialog(cx));
@@ -1562,7 +1893,10 @@ write_japanese(running="手引", manuscript::get())
     cx.update(|w, app| {
         assert!(!w.has_active_dialog(app));
         let p = paper.read(app);
-        assert_eq!(p.stack.history.back(), Some(&(theorem, m.uses[0].site)));
+        assert_eq!(
+            p.stack.history.back().map(|step| &step.sites),
+            Some(&(theorem, m.uses[0].site))
+        );
         assert_eq!(p.input.read(app).text().to_string(), source);
     });
     Ok(())

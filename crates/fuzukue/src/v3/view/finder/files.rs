@@ -37,7 +37,8 @@ fn lines(file: &str, app: &str, s: &str, out: &mut Scan) {
     let mut section = String::new();
     let mut fence = false;
     let mut hidden_level = None;
-    for line in s[start..].split_inclusive('\n') {
+    let first_line = s[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+    for (position, line) in s[start..].split_inclusive('\n').enumerate() {
         let at = offset + line.len() - line.trim_start().len();
         offset += line.len();
         let t = line.trim();
@@ -50,20 +51,26 @@ fn lines(file: &str, app: &str, s: &str, out: &mut Scan) {
         }
         let head = t.split_whitespace().next().unwrap_or("");
         let heading = head.starts_with('#');
+        let display = if heading { t[head.len()..].trim() } else { t };
+        let clue = crate::waypoints::is_clue(display);
+        let answer = crate::waypoints::is_answer(display)
+            || (heading
+                && head
+                    .split_once(':')
+                    .is_some_and(|(_, k)| crate::waypoints::answer_key(k)));
         if heading {
             let depth = head.chars().take_while(|&c| c == '#').count();
-            if hidden_level.is_some_and(|n| n >= depth) {
+            if hidden_level.is_some_and(|(n, _)| n >= depth) {
                 hidden_level = None;
             }
-            if hidden_level.is_none()
-                && (crate::waypoints::is_answer(t)
-                    || head
-                        .split_once(':')
-                        .is_some_and(|(_, k)| crate::waypoints::answer_key(k)))
-            {
-                hidden_level = Some(depth);
+            if hidden_level.is_none() && (answer || clue) {
+                hidden_level = Some((depth, clue));
             }
-            section = t.into()
+            section = if hidden_level.is_none() {
+                display.into()
+            } else {
+                String::new()
+            };
         }
         let family = head
             .trim_start_matches('\\')
@@ -79,34 +86,37 @@ fn lines(file: &str, app: &str, s: &str, out: &mut Scan) {
             out.partial = true;
             return;
         }
-        let hidden = hidden_level.is_some() || crate::waypoints::is_answer(t);
+        // For an uncomposed file an actual source line is safer than a
+        // guessed counter. Never put a hidden heading into the search index.
+        let mask = hidden_level
+            .map(|(_, hint)| hint)
+            .or_else(|| (answer || clue).then_some(clue));
+        let safe = mask.map(|hint| {
+            format!(
+                "{} · {}",
+                if hint {
+                    tr!("peek-hint")
+                } else {
+                    tr!("nav-answer-kind")
+                },
+                tr!("v3-edit-line", line = (first_line + position).to_string())
+            )
+        });
+        let visible = safe.as_deref().unwrap_or(display);
         out.rows.push(External {
             file: file.into(),
             app: app.into(),
             revision: hash.clone(),
             offset: at,
             kind,
-            title: if hidden {
-                tr!("nav-answer").into()
-            } else {
-                let display = if heading { t[head.len()..].trim() } else { t };
-                short(display, 145)
-            },
-            context: if hidden {
-                tr!("nav-answer").into()
-            } else {
-                short(if heading { t[head.len()..].trim() } else { t }, 1000)
-            },
+            title: short(visible, 145),
+            context: short(visible, 1000),
             search: fold(&format!(
                 "{} {} {} {}",
                 file,
                 short(&section, 80),
                 kind.name(),
-                if hidden {
-                    tr!("nav-answer").into()
-                } else {
-                    short(t, 1500)
-                }
+                short(safe.as_deref().unwrap_or(t), 1500)
             )),
         });
     }
@@ -224,4 +234,18 @@ fn cross_file_search_preserves_source_byte_positions_and_ignores_examples() {
     assert_eq!(out.rows[1].kind, Kind::Proof);
     assert_eq!(out.rows[1].offset, s.find("\\proof").unwrap());
     assert!(out.rows[1].search.contains("二回目"));
+}
+
+#[test]
+fn uncomposed_files_keep_answer_locations_without_exposing_the_contents() {
+    let source="...\n##:right-answer 結論を点検\n#:answers 演習の解答\n##:first 秘密の解法\n秘密の答え\n#:next 新しい章";
+    let mut out = Scan::default();
+    lines("a.yu", "book", source, &mut out);
+    assert!(out.rows[0].title.contains("結論"));
+    assert!(out.rows[2].title.contains('4'));
+    assert!(!out
+        .rows
+        .iter()
+        .any(|r| r.search.contains("秘密") || r.context.contains("秘密")));
+    assert!(out.rows.last().unwrap().title.contains("新しい章"));
 }

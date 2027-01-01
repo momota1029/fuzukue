@@ -17,9 +17,10 @@ enum Category {
     Premise,
     Solved,
     Explained,
+    AiSummary,
 }
 impl Category {
-    const VALUES: [Self; 12] = [
+    const VALUES: [Self; 13] = [
         Self::Note,
         Self::Question,
         Self::Reread,
@@ -32,6 +33,7 @@ impl Category {
         Self::Premise,
         Self::Solved,
         Self::Explained,
+        Self::AiSummary,
     ];
     fn title(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl Category {
             Self::Pair => tr!("nav-pair"),
             Self::Premise => tr!("nav-premise"),
             Self::Solved => tr!("nav-solved"),
+            Self::AiSummary => tr!("outline-ai"),
             Self::Explained => tr!("nav-explained"),
         }
     }
@@ -173,6 +176,126 @@ impl Journal {
     }
 }
 impl Desk {
+    pub(super) fn outline_reviews(&self) -> usize {
+        self.navigator
+            .journal
+            .entries
+            .iter()
+            .filter(|e| {
+                e.at.file == self.file
+                    && (e.at.revision != self.navigator.index.revision
+                        || e.other.as_ref().is_some_and(|v| {
+                            v.file == self.file && v.revision != self.navigator.index.revision
+                        }))
+            })
+            .count()
+    }
+    pub(super) fn outline_annotations(&self, i: usize) -> Vec<String> {
+        let idx = &self.navigator.index;
+        let mut rows = vec![];
+        if self.display_columns().hide_proofs
+            || self.display_columns().hide_answers
+            || self.display_columns().hide_clues
+            || idx.guarded(i, self.display_columns())
+        {
+            return rows;
+        }
+        for e in self
+            .navigator
+            .journal
+            .entries
+            .iter()
+            .filter(|e| e.at.file == self.file)
+        {
+            if e.at.revision == idx.revision && e.at.index == i {
+                if e.category == Category::AiSummary && !e.selection.is_empty() {
+                    rows.push(format!(
+                        "{} · {}",
+                        tr!("nav-question"),
+                        crate::waypoints::excerpt(&e.selection, 80)
+                    ))
+                }
+                rows.push(format!(
+                    "{} · {}",
+                    e.category.title(),
+                    crate::waypoints::excerpt(&e.memo, 118)
+                ));
+            } else if e.at.revision != idx.revision
+                && !e.at.label.is_empty()
+                && e.at.label == idx.rows[i].key()
+            {
+                rows.push(format!(
+                    "{} · {}",
+                    e.category.title(),
+                    tr!("outline-review")
+                ));
+            }
+        }
+        rows
+    }
+    pub(super) fn outline_references(&self, i: usize) -> Vec<(String, Destination)> {
+        let idx = &self.navigator.index;
+        let mut links = vec![];
+        if self.study_restricted() || idx.guarded(i, self.display_columns()) {
+            return links;
+        }
+        for entry in &self.navigator.journal.entries {
+            if entry.at.file != self.file
+                || entry.at.revision != idx.revision
+                || entry.at.index != i
+            {
+                continue;
+            }
+            if let Some(v) = &entry.other {
+                let mut to = v.clone();
+                if to.file == self.file {
+                    to.app = self.tab_app().into()
+                }
+                links.push((
+                    format!("↗ {} · {}", fuzukue_v3::leaf(&to.file), to.safe_name()),
+                    Destination::Saved(to),
+                ));
+            }
+            if let Some(link) = &entry.linked_file {
+                links.push((
+                    format!("↗ {} · {}", fuzukue_v3::leaf(&link.file), link.title),
+                    link.destination(),
+                ));
+            }
+        }
+        links
+    }
+    pub(super) fn outline_ai(&self) -> Option<&Turn> {
+        self.chat.iter().rev().find(|t| {
+            matches!(
+                t.phase,
+                fuzukue_v3::Phase::Done | fuzukue_v3::Phase::Proposed
+            ) && !t.manuscript.is_empty()
+                && self.navigator.index.revision.starts_with(&t.manuscript)
+                && !t.reply.trim().is_empty()
+        })
+    }
+    pub(super) fn keep_outline_ai(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if !self.nav_live(cx)
+            || self.navigator.journal.draft.is_some()
+            || self.navigator.index.guarded(i, self.display_columns())
+        {
+            return;
+        }
+        let Some(t) = self.outline_ai() else { return };
+        let field = input(w, cx, &crate::waypoints::excerpt(&t.reply, 480));
+        let entry = Entry {
+            at: self.nav_visit(i, cx),
+            other: None,
+            linked_file: None,
+            category: Category::AiSummary,
+            memo: String::new(),
+            selection: short(&t.message, 400),
+        };
+        self.navigator.journal.draft = Some((entry, field.clone(), None));
+        self.show_reading_note(cx);
+        w.focus(&field.read(cx).focus_handle(cx), cx)
+    }
     pub(super) fn registered_offsets(&self, other: &External) -> Vec<(usize, usize)> {
         let mut pairs = std::collections::BTreeMap::<usize, HashSet<usize>>::new();
         for e in self.navigator.journal.entries.iter().filter(|e| {
@@ -203,6 +326,53 @@ impl Desk {
             .draft
             .as_ref()
             .is_some_and(|(entry, field, _)| text(field, cx) != entry.memo)
+    }
+    pub(super) fn outline_comparison(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.navigator.journal.draft.is_some() || !self.nav_live(cx) {
+            return;
+        }
+        self.begin_entry(Category::Pair, w, cx);
+        let Some((entry, _, _)) = &self.navigator.journal.draft else {
+            return;
+        };
+        let idx = &self.navigator.index;
+        let c = self.display_columns();
+        let describe = |visit: &Visit| {
+            if visit.file == self.file
+                && visit.revision == idx.revision
+                && visit.index < idx.rows.len()
+                && !idx.guarded(visit.index, c)
+            {
+                if let Some(a) = idx.argument.get(&visit.index) {
+                    return format!(
+                        "{}\n{}\n{}　{}\n{}　{}",
+                        idx.topic(visit.index),
+                        idx.summary(visit.index, c, 118),
+                        tr!("outline-premise"),
+                        a.premise,
+                        tr!("outline-result"),
+                        a.conclusion
+                    );
+                }
+            }
+            visit.safe_name().to_string()
+        };
+        let other = entry
+            .other
+            .as_ref()
+            .map(describe)
+            .or_else(|| entry.linked_file.as_ref().map(|f| f.title.clone()))
+            .unwrap_or_default();
+        let text = format!(
+            "A　{}\n\nB　{}\n\n{}　",
+            describe(&entry.at),
+            other,
+            tr!("outline-compare")
+        );
+        let editor = input(w, cx, &text);
+        self.navigator.journal.draft.as_mut().unwrap().1 = editor.clone();
+        self.show_reading_note(cx);
+        w.focus(&editor.read(cx).focus_handle(cx), cx);
     }
     fn begin_entry(&mut self, category: Category, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx)
@@ -341,7 +511,10 @@ impl Desk {
             for (n, category) in Category::VALUES.into_iter().enumerate() {
                 if matches!(
                     category,
-                    Category::Note | Category::Question | Category::Correction
+                    Category::Note
+                        | Category::Question
+                        | Category::Correction
+                        | Category::AiSummary
                 ) {
                     continue;
                 }
@@ -389,6 +562,17 @@ impl Desk {
             .iter()
             .enumerate()
             .filter(|(_, e)| {
+                let cols = self.display_columns();
+                if (cols.hide_proofs || cols.hide_answers || cols.hide_clues)
+                    && (e.category == Category::AiSummary
+                        || e.at.kind == Kind::Proof
+                        || e.at.protected()
+                        || e.other
+                            .as_ref()
+                            .is_some_and(|v| v.kind == Kind::Proof || v.protected()))
+                {
+                    return false;
+                }
                 (journal.all
                     || e.at.file == self.file
                     || e.other.as_ref().is_some_and(|v| v.file == self.file)
@@ -445,7 +629,8 @@ impl Desk {
                         let i = *i;
                         let current = &self.navigator.index.rows[i];
                         if !current.concealed()
-                            && v.safe_name() == v.title
+                            && !current.clue
+                            && !v.protected()
                             && !v.context.is_empty()
                             && short(&current.body, 120) != v.context
                         {
@@ -527,9 +712,7 @@ impl Desk {
                 ));
             }
             let note = short(&e.memo, 240);
-            if !matches!(e.category, Category::Answer | Category::Proof)
-                && e.at.safe_name() == e.at.title
-            {
+            if !matches!(e.category, Category::Answer | Category::Proof) && !e.at.protected() {
                 row = row.child(div().text_sm().child(note));
             }
             row = row.child(btn(

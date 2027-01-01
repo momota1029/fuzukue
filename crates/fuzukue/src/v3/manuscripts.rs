@@ -66,7 +66,14 @@ impl Desk {
     }
 
     pub(super) fn choose_manuscript(&mut self, save: bool, w: &mut Window, cx: &mut Cx) {
-        if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_close(cx) {
+        if w.has_marked_text(cx)
+            || self.paper.read(cx).composing()
+            || !(if save {
+                self.can_close(cx)
+            } else {
+                self.can_leave_tab(cx)
+            })
+        {
             return;
         }
         if save && (self.known.source.is_empty() || self.file.is_empty() || is_dialogue(&self.file))
@@ -101,7 +108,7 @@ impl Desk {
     }
 
     pub(super) fn open_from_tree(&mut self, path: String, w: &mut Window, cx: &mut Cx) {
-        if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_close(cx) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_leave_tab(cx) {
             return;
         }
         let choice = Choice::Server {

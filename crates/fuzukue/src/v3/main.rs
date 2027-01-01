@@ -300,6 +300,7 @@ struct Desk {
     workspace: gpui_kit::WeakEntity<Workspace>,
     foreground: bool,
     servers: file_dialog::Servers,
+    live: live_tabs::LiveTabs,
     tabs: tabs::Tabs,
     config: Settings,
     apps: Vec<Application>,
@@ -416,7 +417,62 @@ fn replace(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
         e.update(cx, |state, cx| state.set_value(value.to_string(), w, cx));
     }
 }
+mod live_tabs;
 impl Desk {
+    fn new_source(w: &mut Window, cx: &mut Cx) -> Input {
+        let source = input(w, cx, "");
+        source.update(cx, |editor, _| editor.set_editing_rules(indent::rules()));
+        let selected = std::cell::Cell::new(false);
+        cx.observe(&source, move |_, input, cx| {
+            let has = !input.read(cx).selected_range().is_empty();
+            if selected.replace(has) != has {
+                cx.notify()
+            }
+        })
+        .detach();
+        cx.subscribe_in(&source, w, |this, editor, event: &InputEvent, w, cx| {
+            if this.source == *editor && matches!(event, InputEvent::Change) {
+                this.sync_article(false, w, cx);
+                this.tex.modified(this.dirty(cx));
+                this.edited();
+                cx.notify();
+            }
+        })
+        .detach();
+        source
+    }
+    fn new_paper(source: &Input, w: &mut Window, cx: &mut Cx) -> Entity<paper::Paper> {
+        let paper = cx.new(|cx| paper::Paper::new(source.clone(), w, cx));
+        cx.subscribe_in(&paper, w, |this, paper, event: &paper::Action, w, cx| {
+            if this.paper != *paper {
+                return;
+            }
+            match event.clone() {
+                paper::Action::Comments => this.open_comments(cx),
+                paper::Action::Scrolled => {
+                    this.reading_scrolled();
+                    this.peek_scroll();
+                }
+                paper::Action::Peek(i, at, over) => this.peek_hover(i, Some(at), over, w, cx),
+                paper::Action::OpenSource => this.panes = view::Panes::Both,
+                paper::Action::Drawing(range) => this.open_drawing(Some(range), w, cx),
+                paper::Action::SwitchPage(i) => this.go_page(i, w, cx),
+                paper::Action::Visible(i) => this.page = i,
+                paper::Action::Alongside(site) => this.open_alongside(site, w, cx),
+                paper::Action::Inspect(site, write) => this.inspect_reference(site, write, w, cx),
+                paper::Action::FollowedLink => {
+                    this.close_peek();
+                    this.record_route(cx);
+                    this.source_jump = None;
+                    this.draw_nearby(w, cx);
+                }
+                paper::Action::Drop { path, x, y, at } => this.drop_image(path, (x, y), at, w, cx),
+            }
+            cx.notify();
+        })
+        .detach();
+        paper
+    }
     fn new(
         config: Settings,
         workspace: gpui_kit::WeakEntity<Workspace>,
@@ -427,20 +483,11 @@ impl Desk {
     ) -> Self {
         let servers = config.servers.clone();
         Self::bind_chat(w, cx);
-        let source = input(w, cx, "");
-        source.update(cx, |editor, _| editor.set_editing_rules(indent::rules()));
+        let source = Self::new_source(w, cx);
         let language = language::Support::new(&source, cx);
         let prompt = cx.new(|cx| chat_input::new(4, w, cx));
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
-        let selected = std::cell::Cell::new(false);
-        cx.observe(&source, move |_, input, cx| {
-            let has = !input.read(cx).selected_range().is_empty();
-            if selected.replace(has) != has {
-                cx.notify()
-            }
-        })
-        .detach();
-        let paper = cx.new(|cx| paper::Paper::new(source.clone(), w, cx));
+        let paper = Self::new_paper(&source, w, cx);
         let mut apps: Vec<_> = STARTERS
             .iter()
             .map(|&(key, name, source)| Application {
@@ -479,35 +526,6 @@ impl Desk {
         } else {
             0
         };
-        cx.subscribe_in(&source, w, |this, _, event: &InputEvent, w, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.sync_article(false, w, cx);
-                this.tex.modified(this.dirty(cx));
-                this.edited();
-                cx.notify();
-            }
-        })
-        .detach();
-        cx.subscribe_in(&paper, w, |this, _, event: &paper::Action, w, cx| {
-            match event.clone() {
-                paper::Action::Comments => this.open_comments(cx),
-                paper::Action::Scrolled => this.reading_scrolled(),
-                paper::Action::OpenSource => this.panes = view::Panes::Both,
-                paper::Action::Drawing(range) => this.open_drawing(Some(range), w, cx),
-                paper::Action::SwitchPage(i) => this.go_page(i, w, cx),
-                paper::Action::Visible(i) => this.page = i,
-                paper::Action::Alongside(site) => this.open_alongside(site, w, cx),
-                paper::Action::Inspect(site, write) => this.inspect_reference(site, write, w, cx),
-                paper::Action::FollowedLink => {
-                    this.record_route(cx);
-                    this.source_jump = None;
-                    this.draw_nearby(w, cx);
-                }
-                paper::Action::Drop { path, x, y, at } => this.drop_image(path, (x, y), at, w, cx),
-            }
-            cx.notify();
-        })
-        .detach();
         // Inactive endpoints only list tabs. Start the local memory replica
         // when a tab on this server first enters the foreground.
         #[cfg(test)]
@@ -540,6 +558,7 @@ impl Desk {
             workspace,
             foreground,
             servers,
+            live: Default::default(),
             tabs: Default::default(),
             file: config.file.clone(),
             handle: Some(config.endpoint.connection()),
@@ -723,7 +742,8 @@ impl Desk {
         .detach();
     }
     fn has_unsent_input(&self, cx: &gpui_kit::App) -> bool {
-        self.paper.read(cx).composing()
+        self.unsaved_tab(cx).is_some()
+            || self.paper.read(cx).composing()
             || self.prompt.read(cx).text().len() != 0
             || self.drafts.values().any(|draft| !draft.is_empty())
             || self.uploads.unsent()
@@ -806,11 +826,31 @@ impl Desk {
     }
 
     fn switch(&mut self, file: String, app: usize, w: &mut Window, cx: &mut Cx) {
+        self.live.waiting = None;
+        if (self.vm.is_none()
+            || self.unconfirmed.is_some()
+            || self.app_reply.is_some()
+            || self.app_event.is_some()
+            || self.app_dirty(cx).is_some())
+            && self.online
+            && !w.has_marked_text(cx)
+            && !self.paper.read(cx).composing()
+            && self.app_error.is_empty()
+            && self.tabs.close_after_save.is_none()
+            && !self.exporting
+            && self.pending.is_none()
+            && self.conflicts.is_empty()
+        {
+            self.live.waiting = Some((file, app));
+            self.status = tr!("v3-saving").into();
+            cx.notify();
+            return;
+        }
         if self.reading_pending(cx) {
             self.show_reading_note(cx);
             return;
         }
-        if self.comments.pending(cx) {
+        if !self.live_tab() && self.comments.pending(cx) {
             self.open_comments(cx);
             self.status = tr!("v3-save-note").into();
             cx.notify();
@@ -819,7 +859,9 @@ impl Desk {
         if self.busy()
             || self.submission.is_some()
             || self.card_dirty(cx)
-            || self.dirty(cx)
+            || (!self.live_tab() && self.dirty(cx))
+            || self.paper.read(cx).composing()
+            || self.tabs.close_after_save.is_some()
             || self.vm.is_none()
             || self.app_event.is_some()
             || self.app_dirty(cx).is_some()
@@ -851,6 +893,8 @@ impl Desk {
             return;
         }
         self.remember_reading(cx);
+        let handoff = (file == self.file && self.live_tab()).then_some(self.page);
+        self.park_tab(cx);
         let changed_app = self.active != app;
         self.drafts
             .insert(self.room_key(), self.prompt.read(cx).text().to_string());
@@ -903,8 +947,7 @@ impl Desk {
                 false,
             );
         }
-        self.release_reference(cx);
-        self.navigator.clear_document();
+
         self.file = file;
         self.status.clear();
         self.apps_open = false;
@@ -949,13 +992,12 @@ impl Desk {
         self.app_error.clear();
         self.layout_error = None;
         self.retry_preview = None;
-        self.page = 0;
+        self.page = handoff.unwrap_or(0);
         self.pages = 0;
         self.source_jump = None;
         self.draw_id += 1;
         self.redraw = false;
-        self.paper.update(cx, |p, cx| p.clear(w, cx));
-        replace(&self.source, "", w, cx);
+        self.mount_tab(w, cx);
         if self.research() {
             self.chatting = true;
             if self.foreground {
@@ -1137,9 +1179,7 @@ impl Desk {
             cx.notify();
             return;
         }
-        if comment.is_none()
-            && self.open_from_prompt(&message, w, cx)
-        {
+        if comment.is_none() && self.open_from_prompt(&message, w, cx) {
             return;
         }
         if self.supplement_target().is_some() || self.supplement_sending() {

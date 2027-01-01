@@ -22,16 +22,59 @@ pub fn contents_name(site: Site, title: &str) -> String {
 pub fn answer_key(s: &str) -> bool {
     let k = s.strip_prefix("point-").unwrap_or(s);
     k.starts_with("answer-")
+        || k.starts_with("answer_")
         || k.starts_with("solution-")
-        || k.ends_with("-answer")
-        || k.ends_with("-solution")
         || k.ends_with("_sol")
 }
+fn unnumbered(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_digit() || c == '.')
+}
+// A Japanese book may be read in the English UI and vice versa. These
+// are input terms in manuscripts, independent of the selected UI locale.
+fn terms(role: &str) -> &'static [&'static str] {
+    static TERMS: std::sync::LazyLock<HashMap<&str, Vec<&str>>> = std::sync::LazyLock::new(|| {
+        include_str!("reading-terms.tsv")
+            .lines()
+            .filter_map(|line| {
+                let (key, words) = line.split_once('\t')?;
+                Some((key, words.split('\t').collect()))
+            })
+            .collect()
+    });
+    &TERMS[role]
+}
+fn reading_role(s: &str, role: &str) -> bool {
+    s.split(" › ").any(|part| {
+        let text = unnumbered(part);
+        terms(role).iter().any(|p| {
+            text.strip_prefix(*p).is_some_and(|rest| {
+                rest.is_empty()
+                    || rest.starts_with(|c: char| {
+                        c.is_whitespace() || c.is_ascii_digit() || "：:（(.".contains(c)
+                    })
+            })
+        })
+    })
+}
 pub fn is_answer(s: &str) -> bool {
-    s.contains(source_labels::ANSWER)
-        || s.contains(source_labels::MODEL_ANSWER)
-        || s.split_whitespace()
-            .any(|w| matches!(w, "Solution" | "Solutions" | "Answer" | "Answers"))
+    reading_role(s, "answer")
+}
+pub fn is_clue(s: &str) -> bool {
+    reading_role(s, "hint")
+}
+pub fn numeral(s: &str) -> &str {
+    let n = s
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if n.split('.')
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        n
+    } else {
+        ""
+    }
 }
 pub fn fold(s: &str) -> String {
     s.chars()
@@ -47,11 +90,18 @@ pub fn fold(s: &str) -> String {
 #[derive(Deserialize)]
 pub struct Part {
     #[serde(default)]
+    outline: Vec<(usize, String)>,
+    #[serde(default)]
     passages: Vec<Passage>,
     targets: Vec<Node>,
 }
 #[derive(Deserialize)]
 struct Passage {
+    #[serde(default)]
+    equations: Vec<usize>,
+    #[serde(default)]
+    cited_claims: Vec<usize>,
+    display: Option<String>,
     #[serde(default)]
     bounds: Vec<Site>,
     display_name: Option<String>,
@@ -81,6 +131,7 @@ struct Place {
 }
 #[derive(Deserialize)]
 struct Usage {
+    caption: Option<String>,
     site: Site,
     source: Option<usize>,
     group: Option<usize>,
@@ -205,6 +256,9 @@ pub struct Row {
     pub number: String,
     pub search: String,
     pub level: i8,
+    pub link_text: Option<String>,
+    pub clue: bool,
+    protected: bool,
 }
 impl Row {
     pub fn key(&self) -> &str {
@@ -234,7 +288,9 @@ impl Row {
     }
     pub fn safe_caption(&self) -> String {
         if self.concealed() {
-            tr!("nav-answer").into()
+            format!("{} {}", tr!("nav-answer-kind"), numeral(&self.title))
+                .trim()
+                .into()
         } else {
             self.caption()
         }
@@ -257,11 +313,22 @@ impl Row {
     }
 
     pub fn concealed(&self) -> bool {
-        is_answer(&self.section)
-            || is_answer(&self.title)
-            || self.labels.iter().any(|s| answer_key(s))
+        self.protected
+            || is_answer(&self.section)
+            || (self.role != Role::Use
+                && (is_answer(&self.title) || self.labels.iter().any(|s| answer_key(s))))
     }
 
+    pub fn numbered_match(&self, query: &str) -> bool {
+        if self.number.is_empty() || !query.chars().any(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        let number = fold(&self.number).split_whitespace().collect::<String>();
+        number == query
+            || number
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .any(|s| s.trim_matches('.') == query)
+    }
     pub fn rank(&self, words: &[&str]) -> Option<u8> {
         if words.is_empty() {
             return Some(0);
@@ -299,8 +366,22 @@ impl Row {
 
 #[derive(Default, Debug, Clone)]
 pub struct Index {
+    pub argument: HashMap<usize, Argument>,
+    pub warnings: Vec<String>,
+    pub proof_members: HashMap<usize, usize>,
+    pub proof_map: HashMap<usize, Vec<usize>>,
+    pub sources: HashMap<usize, Vec<usize>>,
+    pub consumers: HashMap<usize, Vec<usize>>,
     pub masks: (bool, bool),
     pub hidden: HashSet<usize>,
+    pub mask_clues: bool,
+    pub core: HashSet<usize>,
+    pub practice: Vec<usize>,
+    pub companions: HashMap<usize, Vec<usize>>,
+    pub audit: Vec<(usize, String)>,
+    pub link_count: usize,
+    pub named_links: usize,
+    study_heading: HashMap<usize, usize>,
     pub headings: Vec<usize>,
     pub bands: HashMap<usize, Vec<(usize, Site)>>,
     pub names: HashMap<usize, String>,
@@ -337,7 +418,9 @@ impl Index {
         };
         let mut nodes = BTreeMap::new();
         let mut prose = BTreeMap::new();
+        let mut annotations = vec![];
         for part in parts {
+            annotations.extend(part.outline);
             for n in part.targets {
                 if n.sites.first().is_some_and(|s| valid(*s)) {
                     nodes.insert(n.id, n);
@@ -425,6 +508,9 @@ impl Index {
                 number: n.number.clone(),
                 search: String::new(),
                 level: n.level.unwrap_or_default(),
+                link_text: None,
+                clue: false,
+                protected: false,
             };
             out.push(base.clone());
             for p in n.contents.iter().filter(|p| valid(p.site)) {
@@ -454,6 +540,7 @@ impl Index {
                     role: Role::Use,
                     site: u.site,
                     title: u.excerpt.clone(),
+                    link_text: u.caption.clone(),
                     body: u.context.as_deref().map(Arc::from).unwrap_or(body),
                     kind,
                     section,
@@ -464,7 +551,7 @@ impl Index {
                 });
             }
         }
-        for (id, p) in prose {
+        for (&id, p) in &prose {
             if nodes.contains_key(&id) {
                 continue;
             }
@@ -484,6 +571,9 @@ impl Index {
                 number: String::new(),
                 search: String::new(),
                 level: 0,
+                link_text: None,
+                clue: false,
+                protected: false,
             })
         }
         out.rows.sort_by_key(|r| order(r.site));
@@ -523,6 +613,8 @@ impl Index {
             }
         }
         out.revision.push_str(&stamp(fingerprint.as_bytes()));
+        out.index_reading();
+        out.index_argument(&prose, annotations);
         out
     }
     // Only explicit preamble annotations affect the outline. In particular,
@@ -566,6 +658,9 @@ impl Index {
             if extra.contains(r.key()) {
                 self.supplements.insert(i);
             }
+            if main.contains(r.key()) {
+                self.core.insert(i);
+            }
             if main.contains(r.key()) && !volume.is_empty() {
                 if let Some(n) = r.title.split_whitespace().next().filter(|n| {
                     n.split('.')
@@ -599,9 +694,7 @@ impl Index {
             .or(Some(h))
     }
     pub fn section_name(&self, i: usize) -> String {
-        self.major_heading(i)
-            .map(|k| self.rows[k].safe_caption())
-            .unwrap_or_default()
+        self.heading(i).map(|k| self.topic(k)).unwrap_or_default()
     }
     fn push(&mut self, mut row: Row) {
         row.search = fold(&format!(
@@ -665,23 +758,32 @@ impl Index {
             .and_then(|k| self.by_id.get(&k).copied())
             .unwrap_or(i)
     }
-    pub fn study(&self, proofs: bool, answers: bool) -> Self {
+    pub fn study(&self, proofs: bool, answers: bool, clues: bool) -> Self {
         let mut index = self.clone();
         index.masks = (proofs, answers);
+        index.mask_clues = clues;
         for (i, r) in self.rows.iter().enumerate() {
             let p = self.paragraph(i);
             let body = &self.rows[p];
-            if (proofs && body.kind == Kind::Proof)
+            if (proofs
+                && (body.kind == Kind::Proof
+                    || self.proof_members.contains_key(&p)
+                    || self
+                        .target(i)
+                        .is_some_and(|k| self.proof_members.contains_key(&k))))
                 || (answers && (r.concealed() || body.concealed()))
+                || (clues && (r.clue || body.clue))
             {
                 index.hidden.insert(i);
                 let redacted = &mut index.rows[i];
-                redacted.title = if body.kind == Kind::Proof {
-                    tr!("nav-proof")
+                redacted.title = if proofs
+                    && (body.kind == Kind::Proof || self.proof_members.contains_key(&p))
+                {
+                    tr!("nav-proof").into()
                 } else {
-                    tr!("nav-answer-kind")
-                }
-                .to_owned();
+                    self.safe_heading(i)
+                };
+                redacted.link_text = None;
                 redacted.body = Arc::from("");
                 redacted.search = fold(&redacted.title);
                 redacted.section.clear();
@@ -689,6 +791,7 @@ impl Index {
                 index.names.remove(&body.id);
             }
         }
+        index.redact_argument();
         index
     }
     pub fn reading_at(&self, site: Site) -> Option<usize> {
@@ -716,11 +819,14 @@ impl Index {
         if r.kind != Kind::Proof || r.role != Role::Body {
             return None;
         }
-        let j = self
-            .claims
-            .get(&r.id)
-            .and_then(|id| self.by_id.get(id).copied())
-            .or_else(|| self.rows[..i].iter().rposition(|r| r.role == Role::Body))?;
+        if let Some(&claim) = self.claims.get(&r.id).and_then(|id| self.by_id.get(id)) {
+            return (self.rows[claim].kind == Kind::Statement && !self.hidden.contains(&claim))
+                .then_some(claim);
+        }
+        if self.argument.get(&i).is_some_and(|a| a.explicit_claim()) {
+            return None;
+        }
+        let j = self.rows[..i].iter().rposition(|r| r.role == Role::Body)?;
         let claim = &self.rows[j];
         (claim.kind == Kind::Statement
             && claim.group == r.group
@@ -733,17 +839,43 @@ impl Index {
     }
     pub fn topic(&self, i: usize) -> String {
         let r = &self.rows[i];
-        if r.concealed() {
-            return r.safe_caption();
+        if self.hidden.contains(&i) {
+            return r.title.clone();
+        }
+        if r.concealed() || r.clue {
+            return self.safe_heading(i);
         }
         if let Some(j) = self.claim(i) {
-            return format!("{}{}", self.rows[j].safe_caption(), tr!("nav-proof-of"));
+            return format!("{}{}", self.topic(j), tr!("nav-proof-of"));
         }
         if r.kind == Kind::Proof {
-            return tr!("nav-proof").into();
+            let section = self
+                .heading(i)
+                .map(|h| self.rows[h].safe_caption())
+                .unwrap_or_default();
+            return format!("{} · {}", tr!("nav-proof"), section)
+                .trim_end_matches(" · ")
+                .to_owned();
         }
         if let Some(name) = self.names.get(&r.id).filter(|_| r.role == Role::Body) {
-            return format!("{}　{name}", r.number);
+            return if r.number.is_empty() {
+                name.clone()
+            } else {
+                format!("{}（{name}）", r.number)
+            };
+        }
+        if r.role == Role::Body
+            && r.kind == Kind::Text
+            && !r.key().is_empty()
+            && r.number.is_empty()
+        {
+            if let Some(h) = self.heading(i) {
+                let n = numeral(&self.rows[h].title);
+                if !n.is_empty() {
+                    let text = r.title.split('　').next().unwrap_or_default();
+                    return format!("{n}　{}", short(text, 48));
+                }
+            }
         }
         if r.title.trim() == source_labels::CONTENTS
             && self.headings.first().is_some_and(|&h| i < h)
@@ -783,6 +915,15 @@ impl Index {
     }
     pub fn short_section(&self, i: usize) -> String {
         let title = self.section_name(i);
+        if self.rows[i].clue || self.rows[i].concealed() {
+            if let Some(n) = title
+                .split_whitespace()
+                .map(numeral)
+                .find(|s| !s.is_empty())
+            {
+                return format!("§{n}");
+            }
+        }
         let number = title.split_whitespace().next().unwrap_or_default();
         if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit() || c == '.') {
             format!("§{number}")
@@ -806,24 +947,26 @@ impl Index {
             .collect()
     }
     pub fn hint(&self, i: usize) -> String {
-        if self.hidden.contains(&i) {
-            return self.rows[i].title.clone();
-        }
-        let r = &self.rows[i];
+        let title = self.topic(i);
         let mut parts: Vec<_> = self
             .path(i, true)
             .into_iter()
+            .filter(|&k| k != i)
             .map(|k| self.topic(k))
             .collect();
-        let title = self.topic(i);
         if parts.last() != Some(&title) {
-            parts.push(short(&title, 56))
+            parts.push(title)
         }
-        let mut hint = format!("{}  ·  p.{}", parts.join(" › "), r.site.page + 1);
-        if !r.concealed() && r.kind != Kind::Heading && !r.body.is_empty() {
-            hint.push_str(&format!("\n{}", short(r.reading_parts().1, 160)))
+        let mut hint = parts.join(" › ");
+        let body = if self.rows[i].role == Role::Body {
+            self.summary(i, &Columns::default(), 150)
+        } else {
+            self.intro(i, false)
+        };
+        if !body.is_empty() {
+            hint.push_str(&format!("\n{}", short(&body, 240)))
         }
-        hint
+        format!("{hint}\np.{}", self.rows[i].site.page + 1)
     }
     pub fn nearby(&self, i: usize) -> String {
         let Some(r) = self.rows.get(i) else {
@@ -832,9 +975,50 @@ impl Index {
         if r.role == Role::Contents {
             return r.title.clone();
         }
-        self.major_heading(i)
-            .map(|j| self.rows[j].safe_caption())
+        self.heading(i)
+            .map(|j| self.topic(j))
             .unwrap_or_else(|| r.caption())
+    }
+    pub fn return_title(&self, site: Site) -> String {
+        let Some(i) = self.nearest(site).map(|k| {
+            if self.rows[k].site == site {
+                self.paragraph(k)
+            } else {
+                self.reading_at(site).unwrap_or(k)
+            }
+        }) else {
+            return format!("p.{}", site.page + 1);
+        };
+        let k = self.proof_members.get(&i).copied().unwrap_or(i);
+        if self.hidden.contains(&i) || self.hidden.contains(&k) {
+            return tr!("peek-protected").into();
+        }
+        if self.rows[k].kind == Kind::Text && !self.rows[k].concealed() && !self.rows[k].clue {
+            self.nearby(k)
+        } else {
+            self.topic(k)
+        }
+    }
+    pub fn source_line(&self, site: Site) -> String {
+        let Some(i) = self.nearest(site) else {
+            return String::new();
+        };
+        let k = self.paragraph(i);
+        let r = &self.rows[k];
+        if self.hidden.contains(&i) || self.hidden.contains(&k) || r.concealed() || r.clue {
+            return String::new();
+        }
+        let text = self.rows[i].link_text.as_deref().unwrap_or("").trim();
+        if !text.is_empty() {
+            if let Some((before, after)) = r.body.split_once(text) {
+                let left = before.rsplit(['。', '\n']).next().unwrap_or("");
+                let start = left.char_indices().rev().nth(12).map_or(0, |(n, _)| n);
+                let tail = after.split_inclusive(['。', '\n']).next().unwrap_or("");
+                return short(&format!("{}{}{}", &left[start..], text, tail), 56);
+            }
+            return short(text, 56);
+        }
+        short(&r.body, 56)
     }
     pub fn resolve(&self, v: &Visit) -> Vec<usize> {
         if v.revision == self.revision
@@ -870,6 +1054,12 @@ impl Index {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Visit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview: Option<Box<OverviewState>>,
+    #[serde(default)]
+    pub destination: String,
+    #[serde(default)]
+    protected: bool,
     pub file: String,
     pub app: String,
     pub revision: String,
@@ -889,12 +1079,30 @@ impl Visit {
     pub fn new(idx: &Index, index: usize, file: &str, app: &str, caret: Option<usize>) -> Self {
         let r = &idx.rows[index];
         Self {
+            overview: None,
+            protected: r.concealed()
+                || r.clue
+                || idx.hidden.contains(&index)
+                || idx.proof_members.contains_key(&idx.paragraph(index)),
+            destination: if let Some(&proof) = idx.proof_members.get(&idx.paragraph(index)) {
+                idx.topic(proof)
+            } else if r.concealed() || r.clue || idx.hidden.contains(&index) {
+                idx.topic(index)
+            } else if r.role == Role::Use || r.kind == Kind::Text {
+                idx.nearby(idx.paragraph(index))
+            } else {
+                idx.topic(index)
+            },
             file: file.into(),
             app: app.into(),
             revision: idx.revision.clone(),
             index,
             role: r.role,
-            kind: r.kind,
+            kind: if idx.proof_members.contains_key(&idx.paragraph(index)) {
+                Kind::Proof
+            } else {
+                r.kind
+            },
             site: r.site,
             label: r.key().into(),
             title: r.caption(),
@@ -908,8 +1116,22 @@ impl Visit {
     pub fn same(&self, v: &Self) -> bool {
         self.file == v.file && self.revision == v.revision && self.index == v.index
     }
+    // A numbered location and a paragraph title can differ even for ordinary
+    // text. Redact using the row classification, never by comparing captions.
+    pub fn protected(&self) -> bool {
+        self.protected
+            || (self.destination.is_empty()
+                && (is_answer(&self.title)
+                    || is_answer(&self.section)
+                    || is_clue(&self.title)
+                    || is_clue(&self.section)
+                    || answer_key(&self.label)))
+    }
     pub fn safe_name(&self) -> &str {
-        if is_answer(&self.title) || is_answer(&self.section) || answer_key(&self.label) {
+        if !self.destination.is_empty() {
+            return &self.destination;
+        }
+        if self.protected() {
             tr!("nav-answer")
         } else {
             &self.title
@@ -928,6 +1150,9 @@ impl Visit {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Columns {
+    pub start_pane: String,
+    pub step_unit: String,
+    pub sketch_only: bool,
     pub visible: [bool; 2],
     pub widths: [f32; 2],
     pub beside: bool,
@@ -935,13 +1160,23 @@ pub struct Columns {
     pub detail: u8,
     pub hide_marks: bool,
     pub hide_answers: bool,
+    pub hide_clues: bool,
+    pub review_answers: bool,
     pub hide_proofs: bool,
     pub notes: [bool; 3],
     pub spread: bool,
 }
+impl Columns {
+    pub fn study_visible(&self, clue: bool) -> bool {
+        self.review_answers || (clue && self.hide_answers && !self.hide_clues)
+    }
+}
 impl Default for Columns {
     fn default() -> Self {
         Self {
+            sketch_only: false,
+            start_pane: String::new(),
+            step_unit: String::new(),
             visible: [true, true],
             widths: [256., 310.],
             beside: false,
@@ -949,6 +1184,8 @@ impl Default for Columns {
             detail: 2,
             hide_marks: false,
             hide_answers: false,
+            hide_clues: false,
+            review_answers: false,
             hide_proofs: false,
             notes: [false; 3],
             spread: false,
@@ -957,7 +1194,24 @@ impl Default for Columns {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SavedSearch {
+    pub expanded: bool,
+    pub query: String,
+    pub kind: Option<Kind>,
+    pub position: usize,
+    pub period: usize,
+    pub scope: u8,
+    pub app: Option<String>,
+    pub offset: usize,
+    pub selected: usize,
+    pub scroll: f32,
+    pub filters: bool,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BrowserState {
+    pub search: Option<SavedSearch>,
+    pub overview: OverviewState,
     pub right: String,
     pub comparison: Option<(String, String, String, usize, Kind)>,
     pub collapsed: Vec<String>,
@@ -995,12 +1249,20 @@ pub struct WorkspaceMark {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ledger {
+    #[serde(skip)]
+    pub forgotten: Vec<(String, String, String, usize, i64)>,
+    #[serde(skip)]
+    pub cleared: bool,
+    pub session_only: bool,
+    pub study: Vec<Visit>,
+    pub review: Vec<Visit>,
     pub columns: HashMap<String, Columns>,
     pub work: Vec<WorkspaceMark>,
     pub recent: Vec<WorkspaceMark>,
     pub side_history: Vec<Visit>,
     pub paused: bool,
     pub no_hover: bool,
+    pub hover_speed: u8,
     pub history: Vec<Visit>,
     pub stars: Vec<Visit>,
     #[serde(skip)]
@@ -1014,10 +1276,48 @@ impl Ledger {
             Err(e) => Err(e.into()),
         }
     }
+    /// Finish a session without retrospectively recording its private visits.
+    /// Explicit bookmarks, removals and preferences are already in the saved copy.
+    pub fn toggle_retention(&mut self, path: &Path) -> anyhow::Result<()> {
+        self.save(path)?;
+        let mut next = Self::load(path)?;
+        next.session_only = !self.session_only;
+        next.save(path)?;
+        next.pins = std::mem::take(&mut self.pins);
+        *self = next;
+        Ok(())
+    }
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         use std::io::Write;
         let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-        serde_json::to_writer(&mut tmp, self)?;
+        if self.session_only {
+            let mut saved = self.clone();
+            // Session mode must not erase previously persisted visits.
+            let old = Self::load(path)?;
+            saved.history = old.history;
+            saved.side_history = old.side_history;
+            saved.recent = old.recent;
+            saved.study = old.study;
+            if self.cleared {
+                saved.history.clear();
+                saved.side_history.clear();
+                saved.recent.clear();
+            }
+            for log in [&mut saved.history, &mut saved.side_history] {
+                log.retain(|v| {
+                    !self.forgotten.iter().any(|(app, file, rev, k, time)| {
+                        app == &v.app
+                            && file == &v.file
+                            && rev == &v.revision
+                            && *k == v.index
+                            && *time == v.time
+                    })
+                });
+            }
+            serde_json::to_writer(&mut tmp, &saved)?;
+        } else {
+            serde_json::to_writer(&mut tmp, self)?;
+        }
         tmp.flush()?;
         tmp.persist(path)?;
         Ok(())
@@ -1039,3 +1339,10 @@ impl Ledger {
         }
     }
 }
+
+#[path = "destinations.rs"]
+mod destinations;
+
+#[path = "argument.rs"]
+mod argument;
+pub use argument::{excerpt, Argument, OverviewState};

@@ -32,6 +32,29 @@ impl Desk {
             .update(cx, |paper, cx| paper.edit_on_arrival(index, w, cx));
     }
 
+    pub(super) fn page_step(&self, next: bool, cx: &Cx) -> AnyElement {
+        let index = if next {
+            self.page.checked_add(1)
+        } else {
+            self.page.checked_sub(1)
+        };
+        let arrow = if next { "›" } else { "‹" };
+        let Some(index) = index.filter(|&i| i < self.pages) else {
+            return label(arrow).opacity(0.4).into_any_element();
+        };
+        let number = tr!("step-page", n = (index + 1).to_string());
+        btn(
+            if next { "next" } else { "prev" },
+            if next {
+                format!("{number} ›")
+            } else {
+                format!("‹ {number}")
+            },
+            false,
+            cx,
+            move |s, w, cx| s.visit_page(index, w, cx),
+        )
+    }
     pub(super) fn page_number(&self, cx: &Cx) -> impl IntoElement {
         label(format!("{} / {}", self.page + 1, self.pages))
             .id("paper-page-number")

@@ -487,9 +487,7 @@ impl Desk {
             .or_else(|| open.into_iter().next())
         {
             self.switch(t.key.clone(), 0, w, cx)
-        } else if self.office.enabled && self.tabs.office_pinned {
-            self.open_rail_office(false, w, cx);
-        } else if self.can_close(cx) {
+        } else if self.can_leave_tab(cx) {
             self.schedule(sync::Operation::CreateThread, cx)
         }
     }
@@ -594,6 +592,11 @@ impl Desk {
             cx.notify();
             return;
         }
+        if self.parked_edit(key, cx) {
+            self.status = tr!("rail-unsaved", file = fuzukue_v3::leaf(key).to_owned());
+            cx.notify();
+            return;
+        }
         let current = key == self.file && app == self.tab_app();
         if current {
             if self.paper.read(cx).composing() || w.has_marked_text(cx) {
@@ -644,6 +647,7 @@ impl Desk {
                 return;
             }
         }
+        self.forget_tab(app, key);
         self.tabs.close(app, key);
         if global && self.tabs.thread_settings {
             // A row on another connection can be closed without switching desks.

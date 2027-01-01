@@ -115,7 +115,7 @@ impl Renderer {
             transport,
             index: Default::default(),
             indexed: None,
-            composer: Default::default(),
+            composer: Composer::reader(),
             canvas: Default::default(),
             images: Default::default(),
             last: None,
