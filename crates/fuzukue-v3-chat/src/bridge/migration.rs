@@ -3335,6 +3335,32 @@ next word.
     }
 
     #[test]
+    fn js_list_paragraphs_followed_by_references_keep_the_source_indent() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{cleveref}
+\crefname{section}{節}{節}
+\Crefname{section}{節}{節}
+\begin{document}
+\section{最初}\label{first}
+\section{次}\label{second}
+\begin{enumerate}\item 条件。\end{enumerate}
+
+\Cref{first,second}から得た結果である。
+\begin{enumerate}\item 補足。\end{enumerate}
+\cref{first}を見よ。
+\begin{enumerate}\item もう一つ。\end{enumerate}\par
+\Cref{second}も見よ。
+\end{document}",
+            &[
+                "\\new_paragraph()\n\n\\Cref(\"sec_first, sec_second\")",
+                "\\noindent()\n\n\\cref:sec_first;",
+                "\\new_paragraph()\n\n\\Cref:sec_second;",
+            ],
+        )
+    }
+
+    #[test]
     fn js_appendix_keeps_japanese_heading_and_short_counter_declarations() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsthm,amsmath,enumitem}

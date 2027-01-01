@@ -5,6 +5,13 @@ use super::*;
 
 type ReferenceNames = BTreeMap<(String, bool), (String, String)>;
 
+pub(super) fn clever_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "cref" | "Cref" | "crefrange" | "Crefrange" | "namecref" | "nameCref" | "labelcref"
+    )
+}
+
 // A separator can include leading and trailing spaces. Unlike a heading,
 // " and~" must retain both its breakable space and its tie to the number.
 // Never copy a user-defined control word into a live style command.
@@ -984,10 +991,7 @@ impl Document {
     }
 
     pub(super) fn clever<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
-        if !matches!(
-            cmd,
-            "cref" | "Cref" | "crefrange" | "Crefrange" | "namecref" | "nameCref" | "labelcref"
-        ) {
+        if !clever_command(cmd) {
             return None;
         }
         let (list, mut tail) = group(t.trim_start_matches('*'))?;

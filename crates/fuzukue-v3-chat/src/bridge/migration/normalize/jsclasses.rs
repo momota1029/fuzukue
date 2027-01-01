@@ -234,9 +234,14 @@ pub(super) fn list_paragraph(s: &str) -> Option<bool> {
 
 fn starts_text(rest: &str) -> bool {
     if rest.starts_with('\\') {
-        return matches!(
-            super::command(rest),
-            Some((
+        // Reference commands produce ordinary inline text. An initial
+        // reference must not hide the paragraph after a list.
+        let Some((cmd, _)) = super::command(rest) else {
+            return false;
+        };
+        return super::crossrefs::clever_command(cmd)
+            || matches!(
+                cmd,
                 "textbf"
                     | "textit"
                     | "emph"
@@ -252,11 +257,11 @@ fn starts_text(rest: &str) -> bool {
                     | "today"
                     | "ref"
                     | "eqref"
+                    | "pageref"
+                    | "autoref"
                     | "cite"
-                    | "(",
-                _
-            ))
-        );
+                    | "("
+            );
     }
     !rest.is_empty() && !rest.starts_with(['{', '}']) && !rest.starts_with("$$")
 }
@@ -265,6 +270,11 @@ fn starts_text(rest: &str) -> bool {
 fn paragraph_after_a_list_respects_blank_lines_and_comments() {
     for s in [
         "\n\n本文",
+        "\n\n\\Cref{first,second}",
+        "\n% prose\n\n\\cref{first}",
+        r"\par\Crefrange{first}{second}",
+        r"\par \pageref{first}",
+        r"\par \autoref{first}",
         "\r\n% comment\r\n \r\n次",
         r"\par \textbf{Text}",
     ] {
@@ -279,6 +289,8 @@ fn paragraph_after_a_list_respects_blank_lines_and_comments() {
         "% line\n次",
         "\n% comment\n$ x $",
         "\n\\textbf{A}",
+        "\n\\cref{one}",
+        "\n\\Cref{one}",
         "\n\\href{mailto:a@example.org}{Email}",
         "\n\\hyperref[sec:intro]{Introduction}",
         "\n\\hyperlink{intro}{Introduction}",
