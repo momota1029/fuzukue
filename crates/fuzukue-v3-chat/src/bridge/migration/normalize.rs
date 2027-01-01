@@ -313,6 +313,13 @@ fn size_groups_distinguish_displays_from_inline_or_quoted_math() {
     }
 }
 
+const PTEX_SIGNS: [(char, &str); 4] = [
+    ('–', r"\ja_dash;"),
+    ('¼', r"\ja_quarter;"),
+    ('½', r"\ja_half;"),
+    ('¾', r"\ja_three_quarters;"),
+];
+
 fn text_ligature(s: &str) -> Option<(char, usize)> {
     match s.as_bytes() {
         [b'-', b'-', b'-', ..] => Some(('—', 3)),
@@ -3156,19 +3163,21 @@ impl Document {
                     if url.contains("--")
                         || url.contains("``")
                         || url.contains("''")
-                        || self.layout.ptex() && url.contains('–')
+                        || self.layout.ptex() && PTEX_SIGNS.iter().any(|&(ch, _)| url.contains(ch))
                     {
                         self.plain_or_literal(url);
                         s = &s[end..];
                         continue;
                     }
                 }
-                // upTeX reads a literal en dash through the Japanese
-                // font metric. Keep the Latin -- ligature on its own path.
-                if c == '–' && self.layout.ptex() {
-                    self.emit(r"\ja_dash;");
-                    s = &s[c.len_utf8()..];
-                    continue;
+                // A literal sign uses the Japanese font metric in upTeX.
+                // Latin -- and \textonehalf etc. keep their own path.
+                if !c.is_ascii() && self.layout.ptex() {
+                    if let Some(&(_, sign)) = PTEX_SIGNS.iter().find(|&&(ch, _)| c == ch) {
+                        self.emit(sign);
+                        s = &s[c.len_utf8()..];
+                        continue;
+                    }
                 }
                 if let Some((mark, skip)) = text_ligature(s) {
                     self.text.push(mark);
@@ -3220,8 +3229,9 @@ impl Document {
                     let left = text.trim_end_matches([' ', '\t']);
                     // A visible sign already occupies this line.
                     // Its number and period cannot introduce a list.
-                    let sign = trailing_marker(left)
-                        .is_some_and(|s| matches!(s.as_str(), r"\section_sign;" | r"\ja_dash;"));
+                    let sign = trailing_marker(left).is_some_and(|s| {
+                        s == r"\section_sign;" || PTEX_SIGNS.iter().any(|(_, name)| s == name)
+                    });
                     left.is_empty() || left.ends_with(['\n', '\u{e001}']) && !sign
                 };
                 let prefix = match c {

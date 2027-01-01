@@ -622,7 +622,7 @@ fn literal_escapes_survive_a_second_import() {
 }
 
 #[test]
-fn only_ptex_prose_uses_the_japanese_dash_marker() {
+fn only_ptex_prose_uses_japanese_dash_and_fraction_markers() {
     for (class, ptex) in [
         ("[uplatex]{jsarticle}", true),
         ("[uplatex]{jsbook}", true),
@@ -638,11 +638,17 @@ fn only_ptex_prose_uses_the_japanese_dash_marker() {
             r"\documentclass{class}
 \begin{{document}}
 A–B and C--D, \textendash{{}} \verb|x–y| \url{{https://example.org/a–b}}
+3½.1 and 3\textonehalf{{}}.1, \verb|x½y| \url{{https://example.org/a½b}}
 \end{{document}}"
         );
         let doc = Document::parse(&tex, false).unwrap();
         let signs = doc.markers.iter().filter(|s| *s == r"\ja_dash;").count();
         assert_eq!(signs, usize::from(ptex), "{class} {:?}", doc.markers);
+        let halves = doc.markers.iter().filter(|s| *s == r"\ja_half;").count();
+        assert_eq!(halves, usize::from(ptex), "{class} {:?}", doc.markers);
+        assert!(doc.text.contains("3½.1"), "{class} {}", doc.text);
+        assert!(doc.markers.iter().any(|s| s.contains("x½y")));
+        assert!(doc.markers.iter().any(|s| s.contains("a½b")));
         assert!(doc.text.contains("C–D"), "{class} {}", doc.text);
         assert!(doc.markers.iter().any(|s| s.contains("x–y")));
         assert!(doc.markers.iter().any(|s| s.contains("a–b")));

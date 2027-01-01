@@ -5556,6 +5556,17 @@ Last section.
     }
 
     #[test]
+    fn japanese_fraction_signs_keep_their_script_next_to_latin_commands() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\begin{document}
+例3½.1, 1¼A, 2¾B and 3\textonehalf{}.1, 1\textonequarter A, 2\textthreequarters B.
+\end{document}",
+            &[r"例3\ja_half;.1, 1\ja_quarter;A, 2\ja_three_quarters;B and 3½.1, 1¼A, 2¾B."],
+        )
+    }
+
+    #[test]
     fn literal_japanese_dashes_and_western_ligatures_keep_distinct_widths() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass[uplatex,dvipdfmx]{jsarticle}
