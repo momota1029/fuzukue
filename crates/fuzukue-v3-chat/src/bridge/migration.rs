@@ -4981,13 +4981,32 @@ See \hyperref[eq:a]{\textsf{(\ref*{eq:a})}}.
     }
 
     #[test]
+    fn binary_triangles_keep_their_class_in_formulas_and_macros() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{article}
+\newcommand{\symdiff}{\mathbin{\triangle}}
+\begin{document}
+$A\mathbin\triangle B$ and $C\mathbin{\triangle}D$.
+$E\symdiff F$, $G\bigtriangleup H$ and $I\varbigtriangleup J$.
+\end{document}",
+            &[
+                "A bin(triangle.t) B",
+                "C bin(triangle.t) D",
+                "E bin(triangle.t) F",
+                "G bin(triangle.t) H",
+                "I bin(triangle.t) J",
+            ],
+        )
+    }
+
+    #[test]
     fn keep_the_shape_and_direction_of_math_operators() -> Result<()> {
         let input = r"\documentclass{article}
 \usepackage{amsmath,amssymb,mathtools}
 \begin{document}
 \[ A \rightharpoonup B \twoheadrightarrow C \rightsquigarrow D \Downarrow E \]
 \[ a\star b \ast c \sqcup d \rhd e \triangleright f \ni g \Diamond h \]
-\[ \mu\mathbin{\llcorner}A\quad \varsigma \mathrel{\to}T \]
+\[ \mu\mathbin{\llcorner}A\quad \mathord{\llcorner}A\quad \varsigma \mathrel{\to}T \]
 \[ \coprod_{i=1}^n X_i \]
 \[ \bigvee_{i} X_i \bigotimes Y \bigoplus Z \iiint_A f \iiiint_B g \]
 \[ \blacktriangle \blacktriangledown \xrightleftharpoons[s]{t} \blacktriangleright \]
@@ -5002,6 +5021,7 @@ See \hyperref[eq:a]{\textsf{(\ref*{eq:a})}}.
                 "star",
                 "*",
                 "union.sq",
+                "bin(corner.l.b) A",
                 "corner.l.b A",
                 "sigma.alt",
                 "gt.closed",
@@ -5019,6 +5039,21 @@ See \hyperref[eq:a]{\textsf{(\ref*{eq:a})}}.
                 "triangle.filled.b",
                 "triangle.filled.r",
             ],
+        )
+    }
+
+    #[test]
+    fn grouped_references_preserve_a_following_semicolon() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{article}
+\usepackage{amsthm,cleveref}
+\newtheorem{lemma}{Lemma}
+\begin{document}
+\begin{lemma}\label{x}First.\end{lemma}
+\begin{lemma}\label{y}Second.\end{lemma}
+\Cref{x,y}; see also \cref{x,y}.
+\end{document}",
+            &[r#"\Cref("thm_x, thm_y");; see also \cref("thm_x, thm_y")."#],
         )
     }
 
@@ -6157,6 +6192,7 @@ See \eqref{eq:one}.
             &[
                 "boxed(aligned(\n            & f",
                 "negthin",
+                "bin(negthin compose negthin)",
                 "a & =b;",
                 "& <= c",
                 "f(x, y), g(z)",

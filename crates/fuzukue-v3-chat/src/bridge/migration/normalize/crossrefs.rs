@@ -187,8 +187,12 @@ impl CrossRefs {
             names.push(name);
             text = tail;
         }
+        // An immediately following semicolon terminates the Yumark
+        // command. Supply that terminator so the author's punctuation
+        // survives, just as it does after a single \ref:key;.
+        let end = if text.starts_with(';') { ";" } else { "" };
         Some((
-            format!(r#"{cmd}("{}")"#, names.join(", ")),
+            format!(r#"{cmd}("{}"){end}"#, names.join(", ")),
             initial - text.len(),
         ))
     }

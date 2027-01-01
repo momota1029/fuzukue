@@ -724,6 +724,26 @@ enum MathContext {
 }
 
 #[test]
+fn binary_operators_keep_their_nucleus_during_normalization() -> Result<()> {
+    for (input, expected) in [
+        (r"A\mathbin\triangle B", r"A\mathbin{\triangle} B"),
+        (r"A\mathbin{\triangle}B", r"A\mathbin{\triangle}B"),
+        (r"x\mathbin+y", r"x\mathbin{+}y"),
+        (r"\triangle ABC", r"\triangle ABC"),
+        (r"\mathbin{\llcorner}A", r"\mathbin{\llcorner}A"),
+        (
+            r"\mathbin{\mkern-3mu\circ\mkern-3mu}",
+            r"\mathbin{\!\circ\!}",
+        ),
+    ] {
+        let mut doc = Document::default();
+        doc.math_text(input, 0)?;
+        assert_eq!(doc.text, expected, "{input}");
+    }
+    Ok(())
+}
+
+#[test]
 fn only_a_semicolon_in_an_exposed_row_position_needs_a_name() -> Result<()> {
     for (input, named) in [
         (r"a;b+\text{;}", 0),
@@ -1251,7 +1271,7 @@ impl Document {
             }
             let Some((cmd, t)) = command(s) else {
                 // A removed wrapper can leave a control word immediately
-                // before a letter, e.g. \mathbin{\llcorner}A. Separate
+                // before a letter, e.g. \mathord{\llcorner}A. Separate
                 // tokens at both ends of expansions without splitting runs.
                 let letters = s.bytes().take_while(u8::is_ascii_alphabetic).count();
                 if letters != 0 && ends_word(&self.text) {
@@ -2354,15 +2374,19 @@ impl Document {
                         }
                     }
                 }
-                "boxed" if arg(t).is_some() => {
+                // Preserve the class of the entire nucleus. In particular
+                // \mathbin\triangle and \triangle use the same glyph but
+                // only the former has binary spacing and a break after it.
+                "boxed" | "mathbin" if arg(t).is_some() => {
                     let (v, after) = arg(t).unwrap();
-                    self.text.push_str(r"\boxed{");
+                    self.text.push_str(raw);
+                    self.text.push('{');
                     self.formula_body(v, depth + 1, MathContext::Argument)?;
                     self.text.push('}');
                     s = after;
                 }
-                "mathinner" | "mathord" | "mathbin" | "mathrel" | "mathop" | "mathopen"
-                | "mathclose" | "mathpunct"
+                "mathinner" | "mathord" | "mathrel" | "mathop" | "mathopen" | "mathclose"
+                | "mathpunct"
                     if arg(t).is_some() =>
                 {
                     let (v, after) = arg(t).unwrap();
