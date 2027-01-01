@@ -719,7 +719,34 @@ enum MathContext {
     Sequence,
     Argument,
     ArrayCell,
+    MatrixCell,
     Rule,
+}
+
+#[test]
+fn only_a_semicolon_in_an_exposed_row_position_needs_a_name() -> Result<()> {
+    for (input, named) in [
+        (r"a;b+\text{;}", 0),
+        (r"\begin{gathered}f(x;y)\\\text{;}\end{gathered}", 0),
+        (r"(\begin{gathered}a;b\\c\end{gathered})", 1),
+        (r"\boxed{\begin{aligned}x&=a;b\\y&=c\end{aligned}}", 1),
+        (r"\begin{bmatrix}x;y&z\\u&v\end{bmatrix}", 1),
+        (r"\begin{cases}a;b&c\\d&e\end{cases}", 0),
+    ] {
+        let mut doc = Document::default();
+        doc.math_text(input, 0)?;
+        let count = doc
+            .markers
+            .iter()
+            .filter(|s| s.trim() == "semicolon")
+            .count();
+        assert_eq!(count, named, "{input} {:?}", doc.markers);
+    }
+    let mut doc = Document::default();
+    doc.rule_group("infer(", &["P;Q", "R"], 0)?;
+    assert!(doc.markers.iter().any(|s| s.trim() == "semicolon"));
+    assert!(doc.markers.iter().any(|s| s.trim() == ";"));
+    Ok(())
 }
 
 impl Document {
@@ -976,7 +1003,7 @@ impl Document {
         Ok(())
     }
     fn formula_body(&mut self, s: &str, depth: usize, context: MathContext) -> Result<()> {
-        let argument = context == MathContext::Argument;
+        let argument = matches!(context, MathContext::Argument | MathContext::MatrixCell);
         ensure!(depth < 48, "数式の入れ子が深すぎます");
         let norms = norms_across_styles(s);
         let mut s = norms.as_deref().unwrap_or(s);
@@ -1009,7 +1036,7 @@ impl Document {
                 || self.layout.js.is_some()
                 || self.layout.document_equations)
             && s.contains(r"\begin{aligned}");
-        let mut grid = Vec::new();
+        let mut grid = Vec::<(&str, usize)>::new();
         let mut parens = 0usize;
         let mut square_ends = Vec::new();
         let mut fences = vec![];
@@ -1050,6 +1077,7 @@ impl Document {
                 continue;
             }
             let nested = !fences.is_empty() || braces > 0 || parens > 0;
+            let grid_kind = grid.last().map(|&(name, _)| name);
             if let Some(rest) = s.strip_prefix("::=") {
                 // A grammar production uses three ordinary TeX
                 // relations. Do not replace the last two by \coloneqq.
@@ -1071,7 +1099,7 @@ impl Document {
                     continue;
                 }
                 if !nested && grid.is_empty() && s.starts_with(';') {
-                    self.atom(r#" ";" "#);
+                    self.atom(" semicolon ");
                     s = &s[1..];
                     continue;
                 }
@@ -1108,7 +1136,20 @@ impl Document {
             if s.starts_with(')') {
                 parens = parens.saturating_sub(1);
             }
-            if matches!(grid.last(), Some(&"gathered" | &"aligned" | &"split"))
+            // Only parentheses inside this cell hide punctuation from
+            // the row parser. An outer pair around the whole matrix or
+            // separate big(paren.l) and big(paren.r) atoms do not.
+            if s.starts_with(';')
+                && match grid_kind {
+                    Some(kind) => kind != "cases",
+                    None => matches!(context, MathContext::ArrayCell | MathContext::MatrixCell),
+                }
+            {
+                self.atom(if parens > 0 { "; " } else { " semicolon " });
+                s = &s[1..];
+                continue;
+            }
+            if matches!(grid_kind, Some("gathered" | "aligned" | "split"))
                 || grid.is_empty() && context == MathContext::ArrayCell
             {
                 // Commas delimit neither rows nor cells in aligned and
@@ -1117,13 +1158,6 @@ impl Document {
                 if argument && braces == 0 && !grid.is_empty() && s.starts_with(',') {
                     self.atom(", ");
                     s = s[1..].trim_start();
-                    continue;
-                }
-                if let Some(rest) = s.strip_prefix(';') {
-                    // A parenthesis group protects its own punctuation
-                    // from the enclosing grid's row separator.
-                    self.atom(if parens > 0 { "; " } else { r#" ";" "# });
-                    s = rest;
                     continue;
                 }
             } else if (!grid.is_empty() || argument && !nested) && s.starts_with(',') {
@@ -1207,9 +1241,9 @@ impl Document {
                 continue;
             }
             if s.starts_with('&') {
-                self.atom(match grid.last() {
+                self.atom(match grid_kind {
                     None if nested => " quad ",
-                    Some(&"cases" | &"aligned" | &"split") | None => " & ",
+                    Some("cases" | "aligned" | "split") | None => " & ",
                     Some(_) => ", ",
                 });
                 s = &s[1..];
@@ -1467,12 +1501,14 @@ impl Document {
                             self.notes.insert(format!("数式命令を展開: \\{cmd}"));
                         }
                         let label = self.enter_annotation(cmd, &expanded);
-                        // An expanded macro inside a function argument
-                        // can introduce commas (for example a typing context).
-                        let ctx = if argument && nested {
-                            MathContext::Sequence
-                        } else {
-                            context
+                        // Macros can introduce punctuation without the
+                        // original grid being visible in the expansion.
+                        let ctx = match grid_kind {
+                            Some("cases") => MathContext::Argument,
+                            Some("gathered" | "aligned" | "split") => MathContext::ArrayCell,
+                            Some(_) => MathContext::MatrixCell,
+                            None if argument && nested => MathContext::Sequence,
+                            None => context,
                         };
                         self.formula_body(&expanded, depth + 1, ctx)?;
                         self.stack_macro = label;
@@ -2130,7 +2166,7 @@ impl Document {
                                                 }
                                                 let row =
                                                     if i > 0 { ams::after_break(row) } else { row };
-                                                self.math_text(row.trim(), depth + 1)?;
+                                                self.math_cell(row.trim(), depth + 1)?;
                                             }
                                             self.atom(") ");
                                             cells = t.1.trim_start();
@@ -2169,9 +2205,9 @@ impl Document {
                             let own = split && env == "split" && grid.is_empty();
                             Some(alignment::nested_alignment(next, env, own).unwrap_or(""))
                         }
-                        "split" if cmd == "end" && grid.last() == Some(&"split") => Some("split"),
+                        "split" if cmd == "end" && grid_kind == Some("split") => Some("split"),
                         "aligned" | "split" | "align" | "align*"
-                            if cmd == "end" && grid.last() == Some(&"aligned") =>
+                            if cmd == "end" && grid_kind == Some("aligned") =>
                         {
                             Some("aligned")
                         }
@@ -2180,7 +2216,7 @@ impl Document {
                                 && next
                                     .split_once(r"\end{gathered}")
                                     .is_some_and(|(body, _)| !body.contains('&'))
-                                || cmd == "end" && grid.last() == Some(&"gathered") =>
+                                || cmd == "end" && grid_kind == Some("gathered") =>
                         {
                             Some("gathered")
                         }
@@ -2213,13 +2249,15 @@ impl Document {
                                         }
                                     }
                                 }
-                                grid.push(name);
+                                grid.push((name, std::mem::take(&mut parens)));
                                 if env.ends_with("smallmatrix") && self.layout.js.is_some() {
                                     self.atom(" script(");
                                 }
                                 self.atom(&format!(" {name}("));
                             } else {
-                                grid.pop();
+                                if let Some((_, outer)) = grid.pop() {
+                                    parens = outer;
+                                }
                                 self.atom(") ");
                                 if env.ends_with("smallmatrix") && self.layout.js.is_some() {
                                     self.atom(") ");
@@ -2274,7 +2312,7 @@ impl Document {
                                         if j > 0 {
                                             self.atom(" quad ");
                                         }
-                                        self.formula_body(cell, depth + 1, MathContext::Argument)?;
+                                        self.math_cell(cell, depth + 1)?;
                                     }
                                 } else {
                                     self.math_text(ams::after_break(row), depth + 1)?;
@@ -2295,8 +2333,8 @@ impl Document {
                 "\\" => {
                     s = ams::after_break(t);
                     if !s.trim().is_empty() && !s.trim_start().starts_with(r"\end{") {
-                        let sep = match grid.last() {
-                            Some(&"cases") => ", ",
+                        let sep = match grid_kind {
+                            Some("cases") => ", ",
                             Some(_) => "; ",
                             None if nested => " wide ",
                             None => " \\ ",
@@ -2305,10 +2343,7 @@ impl Document {
                         // Keep an interval at the start of the next row.
                         // Read only lengths accepted by the array importer.
                         if s.len() < t.len()
-                            && matches!(
-                                grid.last().copied(),
-                                Some("cases" | "split" | "aligned" | "gathered")
-                            )
+                            && matches!(grid_kind, Some("cases" | "split" | "aligned" | "gathered"))
                         {
                             if let Some(length) = option(t)
                                 .and_then(|(gap, _)| alignment::array_gap(gap))

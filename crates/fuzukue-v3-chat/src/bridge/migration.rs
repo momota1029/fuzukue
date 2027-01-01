@@ -2779,11 +2779,39 @@ P\qquad\begin{array}{@{}c@{\quad\Longrightarrow\quad}c@{}}
             a; rowgap(-1mm);
             b
         )"#,
-                r#"";""#,
+                "c semicolon",
                 "; rowgap(-0.2em);",
                 "colspan(3;",
                 "T(t)",
                 "T_0(t)",
+            ],
+        )
+    }
+
+    #[test]
+    fn semicolons_in_math_cells_keep_their_punctuation_class() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{article}
+\usepackage{amsmath}
+\newcommand{\myPair}[2]{#1;#2}
+\begin{document}
+Inline $a;b$ and $\text{;}$.
+\[\begin{gathered}
+ f\bigl(x;y\bigr)\\
+ g(x;y)\\
+ \myPair{p}{q}
+\end{gathered}\]
+\[\begin{bmatrix}u;v&w\\x&\myPair{r}{s}\end{bmatrix}\]
+\end{document}",
+            &[
+                "a;b",
+                r#"";""#,
+                "big(paren.l)",
+                "x semicolon y",
+                "big(paren.r)",
+                "u semicolon v",
+                "p semicolon q",
+                "r semicolon s",
             ],
         )
     }
