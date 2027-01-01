@@ -2288,6 +2288,49 @@ def exercise_book(api, directory):
     print("book: insert, typeset and undo a circle, open the drawing board and dispatch 12 readers")
 
 
+def exercise_work_drafts(api, directory):
+    """Revisit a proof step and resume without modifying the paper."""
+    def snapshot():
+        return api("sync", "snapshot", file=PAPER, app_id="research")
+
+    # Prepare real app state via desk-v3, then use the GUI for navigation.
+    desk = runpy.run_path(str(ROOT / "scripts/test-v3-apps.py"))
+    source = (desk["APPS"] / "research.yu").read_text(encoding="utf-8")
+    before = (directory / "papers" / PAPER).read_bytes()
+    with desk["open_app"](os.environ["FUZUKUE_YUMARK_APP"], source, []) as app:
+        for key, title in [("A", "仮定"), ("B", "帰納法"), ("C", "結論")]:
+            app.edit("math-input", key)
+            app.click("math-new")
+            app.edit("math-location", title)
+        initial = app.state
+        app.click("proof-return-1")
+        origin = app.state
+        app.click("math-forward")
+        middle = app.state
+    api("state", "saved", file=PAPER, app_id="research",
+        base=snapshot()["known"]["app"], state=initial)
+    wait(heading_ready, "paper before switching to research", timeout=45)
+    click(163, 842)
+    time.sleep(1.5 * PACE)
+    open_manuscript(PAPER)
+    click(995, 64)  # Show the paper next to the proof.
+    time.sleep(0.8 * PACE)
+    click(1145, 842)
+    shot("research-home", delay=1)
+    click(1180, 842)
+    shot("proof-path", delay=1)
+    click(1125, 404)  # Return directly from C to A.
+    wait(lambda: snapshot()["app"] == origin, "proof origin")
+    shot("proof-origin", delay=0.8)
+    click(1125, 258)  # Forward to B, keeping C ahead.
+    wait(lambda: snapshot()["app"] == middle, "resume proof step B")
+    shot("proof-resumed", delay=0.8)
+    click(1214, 842)
+    shot("research-outline", delay=1)
+    assert (directory / "papers" / PAPER).read_bytes() == before
+    print("research: returned to A and resumed at B without editing the manuscript")
+
+
 def exercise_app_tabs(api, directory):
     def current(app):
         return api("sync", "snapshot", file=PAPER, app_id=app)
@@ -2502,7 +2545,7 @@ def exercise(api, directory):
     key("Control_L", "z")
     wait(lambda: current()["source"] == before, "undo paper typing")
     time.sleep(0.7)
-    click(1145, 842)
+    click(1248, 842)
     shot("notes")
     click(1160, 158)
     paste("図の位置と本文の折り返しを確認する。")
@@ -2579,7 +2622,7 @@ def exercise(api, directory):
         "app installation",
     )
     time.sleep(1.4)
-    click(1145, 840)
+    click(1248, 840)
     shot("approved")
 
     # Separate cross-device conversation without any manuscript context.
@@ -2936,7 +2979,7 @@ def exercise_starters(api, directory):
     skills = os.environ.get("V3_SHOT_SKILLS")
     time.sleep(5)
     if skills == "local":
-        click(1147, 842)  # notes
+        click(1248, 842)  # notes
         time.sleep(1)
         shot("before")
         app = directory / "apps-src/studio.yu"
@@ -3048,7 +3091,7 @@ def exercise_versions(api, address, directory, previous):
     select_source(original)
     paste(initial)
     wait(lambda: state()["source"] == initial, "current client saved")
-    click(1145, 842)
+    click(1248, 842)
     time.sleep(0.6)
     click(1160, 158)
     note = "図の根拠\n補題の位置"
@@ -4620,7 +4663,7 @@ def exercise_tabs(api, directory):
         return api("sync", "snapshot", file=PAPER, app_id="studio")
 
     before = (directory / "papers" / PAPER).read_text()
-    time.sleep(5)
+    wait(heading_ready, "heading before editing", timeout=45)
     click(432, 414)
     time.sleep(0.6)
     shot("heading-caret")
@@ -4719,9 +4762,20 @@ def exercise_tabs(api, directory):
     click(129, 842)
     time.sleep(1.2)
     open_manuscript(named.name)
+    wait(lambda: min(paper_pixels("20x16+1306+834")) < 180, "book tabs", timeout=45)
     shot("book")
-    click(1245, 841)
-    time.sleep(0.7)
+    # The book's writing preferences are now in the overflow menu.
+    click(1316, 842)
+    time.sleep(1 * PACE)
+    move(1280, 758)
+    for _ in range(8):
+        for pressed in (1, 0):
+            xt.XTestFakeButtonEvent(display, 5, pressed, 0)
+        x.XFlush(display)
+        time.sleep(0.12 * PACE)
+    shot("book-panels", delay=0.8)
+    click(1090, 615)
+    shot("writing-preferences", delay=0.7)
 
     def notes():
         return api("sync", "snapshot", file=named.name, app_id="book")["app"]
@@ -4740,7 +4794,8 @@ def exercise_tabs(api, directory):
     time.sleep(1.3)
     click(190, 64)
     time.sleep(0.5)
-    click(103, 103)
+    click(103, 134)  # Document, below the new research conversation
+    wait(lambda: bool(api("list", "files")["drafts"]), "research notebook")
     time.sleep(1.7)
     shot("research-start")
     draft = api("list", "files")["drafts"][0]
@@ -6507,6 +6562,8 @@ The endpoints have measure zero. The same formula holds for an open interval.
                     folders["client"](second) as other_api,
                 ):
                     exercise_roots(local, other_api, d)
+            elif os.environ.get("V3_SHOT_APP_TABS") == "work":
+                exercise_work_drafts(api, d)
             elif os.environ.get("V3_SHOT_APP_TABS"):
                 exercise_app_tabs(api, d)
             elif login:

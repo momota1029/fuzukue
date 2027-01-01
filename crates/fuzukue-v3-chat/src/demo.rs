@@ -225,6 +225,32 @@ fn target<'a>(input: &'a Input, old: &str) -> Option<(&'a str, &'a str)> {
         })
 }
 
+// The starter apps prefix one free-text field with private work data.
+// Keep the saved state intact and excerpt only the original note. Never
+// guess where to start an excerpt in a truncated or unknown block.
+fn manuscript_note<'a>(kind: &str, index: usize, text: &'a str) -> &'a str {
+    if !matches!(
+        (kind, index),
+        ("studio", 0) | ("reading", 3) | ("research", 4) | ("book", 8)
+    ) {
+        return text;
+    }
+    let Some(work) = text.strip_prefix("〔続き・labo-1〕\n") else {
+        return text;
+    };
+    match work.split_once("\n〔ここまで・labo-1〕\n") {
+        Some((fields, note))
+            if matches!(
+                fields.split("\n〔次の欄・labo-1〕\n").count(),
+                10 | 16 | 34 | 47
+            ) =>
+        {
+            note
+        }
+        _ => "",
+    }
+}
+
 // Skip app counters and indices that aren't notes. The book's current
 // chapter and the last reviewed version matter when that context exists.
 fn notes(refs: &super::References) -> impl Iterator<Item = (&str, &str)> {
@@ -275,7 +301,12 @@ fn notes(refs: &super::References) -> impl Iterator<Item = (&str, &str)> {
     fields
         .iter()
         .copied()
-        .zip(refs.notes.iter().map(String::as_str))
+        .zip(
+            refs.notes
+                .iter()
+                .enumerate()
+                .map(|(index, text)| manuscript_note(&refs.kind, index, text)),
+        )
         .filter(move |(label, text)| {
             !text.trim().is_empty()
                 && match *label {
@@ -552,6 +583,41 @@ mod tests {
     }
 
     #[test]
+    fn generation_uses_only_the_original_note_after_private_work_data() {
+        for (kind, column, message) in [
+            ("studio", 0, "解説を生成"),
+            ("reading", 3, "解説を生成"),
+            ("research", 4, "研究ノートを生成"),
+            ("book", 8, "本を生成"),
+        ] {
+            let mut input = request(message, kind);
+            for count in [10, 16, 34, 47] {
+                let fields = vec!["PrivateDraft"; count].join("\n〔次の欄・labo-1〕\n");
+                let prefix = format!("〔続き・labo-1〕\n{fields}\n〔ここまで・labo-1〕\n");
+                let refs = input.references.as_mut().unwrap();
+                refs.notes = vec![String::new(); column + 1];
+                refs.notes[column] = prefix;
+                assert_eq!(notes(refs).count(), 0);
+                refs.notes[column].push_str("元の記録\n次の行");
+                assert_eq!(notes(refs).next().unwrap().1, "元の記録\n次の行");
+                let generated = proposal(&input).text;
+                assert!(generated.contains("元の記録"));
+                assert!(!generated.contains("PrivateDraft"));
+                assert!(!generated.contains("labo"));
+            }
+        }
+        assert_eq!(manuscript_note("book", 8, "〔続き・labo-1〕\n非公開"), "");
+        assert_eq!(
+            manuscript_note("book", 8, "前文\n〔続き・labo-1〕\n"),
+            "前文\n〔続き・labo-1〕\n"
+        );
+        assert_eq!(
+            manuscript_note("reading", 0, "〔続き・labo-1〕\n例"),
+            "〔続き・labo-1〕\n例"
+        );
+    }
+
+    #[test]
     fn internal_counters_stay_out_of_the_generated_text() {
         let mut input = request("本を生成", "book");
         let refs = input.references.as_mut().unwrap();
@@ -644,6 +710,12 @@ mod tests {
             Command::new(env::var_os("FUZUKUE_YUMARK_APP").unwrap()).arg("desk-v3"),
             json!({"op":"resume", "source":edit.text,"state":[]}),
         );
-        assert_eq!(reply["screen"][1]["title"], "読書title");
+        let notes = reply["screen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|panel| panel["id"] == "notes")
+            .unwrap();
+        assert_eq!(notes["title"], "読書title");
     }
 }
