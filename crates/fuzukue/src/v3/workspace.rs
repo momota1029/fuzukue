@@ -219,7 +219,11 @@ impl Workspace {
     }
 
     fn can_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.saved(w, cx) && self.update_on_close(w, cx)
+        if !self.saved(w, cx) {
+            return false;
+        }
+        self.desks[self.active].update(cx, |s, cx| s.remember_reading(cx));
+        self.update_on_close(w, cx)
     }
     pub(super) fn saved(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if w.has_marked_text(cx) || self.desks[self.active].read(cx).paper.read(cx).composing() {
@@ -227,7 +231,17 @@ impl Workspace {
         }
         let blocked = std::iter::once(self.active)
             .chain((0..self.desks.len()).filter(|&i| i != self.active))
-            .find(|i| !self.desks[*i].update(cx, |s, cx| s.can_close(cx)));
+            .find(|i| {
+                !self.desks[*i].update(cx, |s, cx| {
+                    if let Some((file, app)) = s.unsaved_tab(cx) {
+                        s.switch(file.clone(), app, w, cx);
+                        s.status = tr!("rail-unsaved", file = fuzukue_v3::leaf(&file).to_owned());
+                        cx.notify();
+                        return false;
+                    }
+                    s.can_close(cx)
+                })
+            });
         if let Some(id) = blocked {
             self.activate(id, w, cx);
             return false;
@@ -283,7 +297,7 @@ impl Desk {
                 }
                 if s.desks[server].read(cx).tabs.thread_settings {
                     s.desks[server].update(cx, |d, cx| {
-                        if d.can_close(cx) {
+                        if d.can_leave_tab(cx) {
                             d.schedule(sync::Operation::CreateResearch, cx);
                         }
                     });
@@ -349,7 +363,7 @@ impl Desk {
         self.with_workspace(w, cx, move |s, w, cx| {
             s.activate(server, w, cx);
             s.desks[server].update(cx, |desk, cx| {
-                if desk.can_close(cx) {
+                if desk.can_leave_tab(cx) {
                     desk.office.leave_rail();
                     desk.schedule(op, cx);
                 }

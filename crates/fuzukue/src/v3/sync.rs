@@ -310,6 +310,28 @@ fn exchange(
 
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.foreground && !is_dialogue(&self.file) && !self.file.is_empty() {
+            self.refresh_comments(w, cx)
+        }
+        if self.live.waiting.is_some() {
+            if !self.foreground
+                || !self.online
+                || !self.conflicts.is_empty()
+                || !self.app_error.is_empty()
+            {
+                self.live.waiting = None;
+            } else if !self.busy()
+                && self.vm.is_some()
+                && self.app_event.is_none()
+                && self.app_dirty(cx).is_none()
+                && !w.has_marked_text(cx)
+                && !self.paper.read(cx).composing()
+            {
+                if let Some((file, app)) = self.live.waiting.take() {
+                    self.switch(file, app, w, cx);
+                }
+            }
+        }
         self.poll_office(w, cx);
         let roots_version = roots::version();
         let roots_changed = self.tabs.roots_version != roots_version;
@@ -384,6 +406,7 @@ impl Desk {
                 && self.render.is_some()
             {
                 if let Some(ticket) = self.paper.update(cx, |p, _| p.take_placement()) {
+                    let id = self.draw_id;
                     let mut renderer = self.render.take().unwrap();
                     renderer.canvas.tone = paper::Tone::current(cx);
                     cx.spawn_in(w, async move |view, cx| {
@@ -394,7 +417,9 @@ impl Desk {
                         .await;
                         let _ = view.update_in(cx, |this, w, cx| {
                             this.render = Some(renderer);
-                            this.paper.update(cx, |p, cx| p.preview(ticket, r, w, cx));
+                            if this.draw_id == id {
+                                this.paper.update(cx, |p, cx| p.preview(ticket, r, w, cx));
+                            }
                         });
                     })
                     .detach();
@@ -713,6 +738,7 @@ impl Desk {
                                         if permission.is_some_and(|p| p.automatic()) {
                                             this.automatic_turns.insert(id.clone());
                                         }
+                                        let direct = this.comments.accepted(&id, &id);
                                         this.sent_turn = Some(id);
                                         this.supplements.remove(&key);
                                         this.uploads.accept(&key, &attachments);
@@ -729,10 +755,8 @@ impl Desk {
                                             this.last_list =
                                                 Instant::now() - Duration::from_secs(5);
                                         }
-                                        if this.prompt.read(cx).text() == message.as_str()
-                                            && !w.has_marked_text(cx)
-                                        {
-                                            this.prompt.update(cx, |e, cx| e.set_value("", w, cx));
+                                        if !direct {
+                                            this.clear_targeted(&message, w, cx)
                                         }
                                     }
                                     (Operation::Stop(_), Reply::Accepted) => {
@@ -999,6 +1023,8 @@ impl Desk {
             Neighbour(paper::Page),
         }
         let Some((revision, index, width, resize)) = self.paper.read(cx).page_job() else {
+            self.load_peek(w, cx);
+            self.load_reference_page(w, cx);
             return;
         };
         let Some(mut renderer) = self.render.take() else {
@@ -1123,14 +1149,16 @@ impl Desk {
                             && this.panes.paper()
                             && editing.is_some()
                             && this.paper.read(cx).editing_point(w, cx) == editing;
+                        let index = this.render.as_ref().unwrap().index.clone();
                         this.paper.update(cx, |p, cx| {
-                            p.show(page, w, cx);
+                            p.show_edition(page, &index.revision, w, cx);
                             if start {
                                 p.focus_paper(w, cx);
                             } else if follow {
                                 p.follow_edit();
                             }
                         });
+                        this.install_navigation(index, w, cx);
                         if let Some(index) = destination.filter(|_| follow) {
                             this.go_page(index, w, cx);
                         }

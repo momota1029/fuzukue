@@ -12,9 +12,11 @@ mod layout {
 
     mod engine;
     mod headings;
+    mod links;
     mod navigation;
     mod placement;
     mod raster;
+    mod relations;
     mod sheet;
     mod spelling;
     mod tone;
@@ -24,9 +26,10 @@ mod layout {
     pub(crate) use mapping::{original_offset, preview_offset};
     pub use placement::Placement;
     pub(crate) use reflow::difference;
+    pub(crate) use sheet::Trail;
     pub use sheet::{Action, Paper};
     pub use tone::{Raster, Tone};
 }
 
-pub(crate) use layout::{difference, original_offset, preview_offset};
+pub(crate) use layout::{difference, original_offset, preview_offset, Trail};
 pub use layout::{image_names, Action, Canvas, Page, Paper, Placement, Raster, Tone};

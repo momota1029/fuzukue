@@ -40,6 +40,38 @@ pub(in crate::view) fn inside_code_fence(original: &str, cursor: usize, insertio
     })
 }
 
+// Parse only when requested, using the original editor byte offsets.
+pub(in crate::view) fn paper_headings(original: &str) -> Vec<(usize, usize, String)> {
+    let source = original.trim_start_matches('\u{feff}');
+    let prefix = original.len() - source.len();
+    parse(source)
+        .descendants()
+        .filter(|node| node.kind() == K::YmHeading)
+        .filter_map(|node| {
+            let span = bytes(&node);
+            let (head, title) = source.get(span.clone())?.split_once([' ', '\t'])?;
+            let level = head.bytes().take_while(|&b| b == b'#').count();
+            let offset = prefix + span.end - title.trim_start().len();
+            let title = title.trim();
+            (level > 0 && !title.is_empty()).then(|| (offset, level, title.to_owned()))
+        })
+        .collect()
+}
+
+#[test]
+fn contents_uses_heading_nodes_not_fenced_examples_or_labels() {
+    let s =
+        "\u{feff}...\r\n\r\n#:start はじめに\r\n\r\n```\r\n# サンプル\r\n```\r\n\r\n## 詳細\r\n";
+    let headings = paper_headings(s);
+    assert_eq!(
+        headings,
+        vec![
+            (s.find("はじめに").unwrap(), 1, "はじめに".to_owned()),
+            (s.find("詳細").unwrap(), 2, "詳細".to_owned())
+        ]
+    );
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Header {
     pub start: Option<usize>,

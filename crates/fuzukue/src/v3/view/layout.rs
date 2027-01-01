@@ -9,6 +9,8 @@ const FILE: &str = "desk-layout.json";
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Layout {
+    #[serde(default)]
+    pub(super) activity: activity::Preferences,
     preferred: [f32; 2],
     pub(super) invite: bool,
     #[serde(skip)]
@@ -21,19 +23,17 @@ impl Layout {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Self {
+                activity: Default::default(),
                 preferred: DEFAULT,
                 invite: true,
                 drag: None,
             })
     }
-    fn fit(&self, window: f32) -> (f32, f32) {
+    pub(crate) fn fit(&self, window: f32) -> (f32, f32) {
         let available = (window - 430.).max(MIN[0] + MIN[1]);
         let left = self.preferred[0].clamp(MIN[0], MAX.min(available - MIN[1]));
         let right = self.preferred[1].clamp(MIN[1], MAX.min(available - left));
         (left, right)
-    }
-    pub(super) fn widths(&self, w: &Window) -> (f32, f32) {
-        self.fit(w.viewport_size().width.into())
     }
     pub(super) fn dragging(&self) -> bool {
         self.drag.is_some()
@@ -85,11 +85,22 @@ impl Desk {
         let Some((left, base, width)) = self.layout.drag else {
             return;
         };
-        let (a, b) = self.layout.widths(w);
+        let docked = self.columns_active();
+        let (a, b) = self.column_widths(docked, w);
         let i = usize::from(!left);
-        let remaining = f32::from(w.viewport_size().width) - 430. - if left { b } else { a };
+        let remaining = self.desk_width(w) - 430. - if left { b } else { a };
         let target = width + if left { x - base } else { base - x };
-        self.layout.preferred[i] = target.round().clamp(MIN[i], remaining.clamp(MIN[i], MAX));
+        let width = target.round().clamp(MIN[i], remaining.clamp(MIN[i], MAX));
+        if docked {
+            self.set_column_width(i, width, finish);
+            if finish {
+                self.layout.drag = None;
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        self.layout.preferred[i] = width;
         if finish {
             self.save_layout()
         }
@@ -120,8 +131,12 @@ pub(super) fn handle(left: bool, width: f32, cx: &Cx) -> impl IntoElement {
                 cx.stop_propagation();
                 if e.click_count == 2 {
                     let i = usize::from(!left);
-                    s.layout.preferred[i] = DEFAULT[i];
-                    s.save_layout()
+                    if s.columns_active() {
+                        s.set_column_width(i, DEFAULT[i], true)
+                    } else {
+                        s.layout.preferred[i] = DEFAULT[i];
+                        s.save_layout()
+                    }
                 } else {
                     s.layout.drag = Some((left, e.position.x.into(), width));
                 }

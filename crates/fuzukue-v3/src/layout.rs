@@ -29,6 +29,35 @@ struct Exported {
     figures: Option<Vec<String>>,
 }
 
+/// Source labels emitted by the Japanese compositor and app definitions.
+/// Match these in any UI locale. Display text comes from the client catalogs.
+pub mod source_labels {
+    pub const DEFINITION: &str = "定義";
+    pub const THEOREM: &str = "定理";
+    pub const PROPOSITION: &str = "命題";
+    pub const LEMMA: &str = "補題";
+    pub const COROLLARY: &str = "系";
+    pub const PROOF: &str = "証明";
+    pub const ALTERNATIVE_PROOF: &str = "別証";
+    pub const EQUATION: &str = "式";
+    pub const EXERCISE: &str = "演習";
+    pub const PROBLEM: &str = "問題";
+    pub const HINT: &str = "手掛かり";
+    pub const ANSWER: &str = "解答";
+    pub const MODEL_ANSWER: &str = "模範答案";
+    pub const BIBLIOGRAPHY: &str = "参考文献";
+    pub const CONTENTS: &str = "目次";
+    pub const FIGURE: &str = "図";
+    pub const TABLE: &str = "表";
+    pub const LEGACY_MEMO: &str = "メモ";
+    pub const METHOD: &str = "手法開発";
+    pub const COMPARISON: &str = "文献比較";
+    pub const PRACTICE: &str = "証明・演習";
+    pub const ILLUSTRATION: &str = "図解";
+    pub const TALK: &str = "発表";
+    pub const REHEARSAL: &str = "リハーサル";
+}
+
 /// The canvas currently reports a missing indented body as text in
 /// either language, independent of the client's locale. The language
 /// server uses the English prefix. Ignore any example following it.
@@ -177,12 +206,16 @@ pub struct Host {
 }
 impl Host {
     pub fn launch(var: &str, args: &[&str]) -> Result<Self> {
+        Self::launch_canvas(var, args, false)
+    }
+    fn launch_canvas(var: &str, args: &[&str], reader: bool) -> Result<Self> {
         let exe = std::env::var_os(var).with_context(|| format!("{var} が未設定"))?;
         let mut cmd = Command::new(exe);
         // Keep the pipe open until read_reply finishes. If an editor
         // terminates the sync CLI mid-request, EOF also stops its canvas.
         if var == "FUZUKUE_YUMARK_CANVAS" {
             cmd.env("YUMARK_EXIT_ON_STDIN_CLOSE", "1");
+            cmd.env("YUMARK_READER_LABELS", if reader { "1" } else { "0" });
         }
         #[cfg(windows)]
         {
@@ -265,6 +298,7 @@ struct Session {
 }
 #[derive(Default)]
 pub struct Composer {
+    reader_labels: bool,
     session: Option<Session>,
     fonts: Option<String>,
     batch: bool,
@@ -285,6 +319,12 @@ fn normalized_files(file: &str, source: &str, inputs: &Files) -> Files {
 }
 
 impl Composer {
+    pub fn reader() -> Self {
+        Self {
+            reader_labels: true,
+            ..Self::default()
+        }
+    }
     /// Use an alternate bundle for this session only. Other open
     /// manuscripts retain their own font metrics and page offsets.
     pub fn with_fonts(path: String) -> Self {
@@ -394,7 +434,11 @@ impl Composer {
                 .clone()
                 .or_else(|| std::env::var("YUMARK_FONTS").ok())
                 .context("YUMARK_FONTS が未設定")?;
-            let host = Host::launch("FUZUKUE_YUMARK_CANVAS", &[crate::leaf(file), &fonts, ""])?;
+            let host = Host::launch_canvas(
+                "FUZUKUE_YUMARK_CANVAS",
+                &[crate::leaf(file), &fonts, ""],
+                self.reader_labels && !self.batch,
+            )?;
             self.session = Some(Session {
                 host: if self.batch { host.for_batch() } else { host },
                 entry: file.to_owned(),
@@ -639,6 +683,25 @@ impl Composer {
                 && s.revision == revision
                 && s.delivered == Some(revision)
         })
+    }
+
+    /// Optional read of the current revision, independent of page/outline caches.
+    /// Call only after a view with navigation metadata.
+    pub fn navigation_current(&mut self, revision: u64, first: usize, end: usize) -> Result<Value> {
+        let s = self.session.as_mut().context("missing preview")?;
+        ensure!(
+            s.delivered == Some(revision)
+                && s.revision == revision
+                && first < end
+                && end <= s.count,
+            "outdated navigation"
+        );
+        let mut reply=s.host.request(json!({"op":"navigation","revision":revision,"request_id":revision,"first":first,"end":end}))?;
+        ensure!(
+            reply["revision"] == revision && reply["navigation"]["version"] == 1,
+            "invalid navigation"
+        );
+        Ok(reply["navigation"].take())
     }
 
     /// Locate a source byte without touching the compositor's canvas or outline baseline.

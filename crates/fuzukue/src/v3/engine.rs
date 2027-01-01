@@ -89,6 +89,8 @@ impl AppEngine {
 }
 
 pub struct Renderer {
+    pub index: Arc<crate::waypoints::Index>,
+    indexed: Option<u64>,
     transport: Remote,
     composer: Composer,
     pub canvas: paper::Canvas,
@@ -111,7 +113,9 @@ impl Renderer {
     pub fn new(transport: Remote) -> Self {
         Self {
             transport,
-            composer: Default::default(),
+            index: Default::default(),
+            indexed: None,
+            composer: Composer::reader(),
             canvas: Default::default(),
             images: Default::default(),
             last: None,
@@ -149,7 +153,37 @@ impl Renderer {
         let source = Arc::<str>::from(r.source.as_str());
         let revision = view.revision;
         let cached = view.cached;
+        let searchable = !r.remote && view.frame["navigation"]["version"] == 1;
         let page = self.paint(&r.file, source.clone(), view)?;
+        if self.indexed != Some(revision) {
+            self.indexed = Some(revision);
+            self.index = Arc::default();
+            if searchable {
+                let parts: Result<Vec<_>> = (0..page.count)
+                    .step_by(48)
+                    .map(|first| {
+                        let value = self.composer.navigation_current(
+                            revision,
+                            first,
+                            (first + 48).min(page.count),
+                        )?;
+                        Ok(serde_json::from_value(value)?)
+                    })
+                    .collect();
+                if let Ok(parts) = parts {
+                    self.index = Arc::new(
+                        crate::waypoints::Index::new(
+                            parts,
+                            fuzukue_v3::stamp(&r.source),
+                            page.count,
+                            page.width_pt,
+                            page.height_pt,
+                        )
+                        .manuscript(&r.source),
+                    );
+                }
+            }
+        }
         self.last = Some(key);
         self.displayed = Some((revision, source, cached));
         self.source_key.clone_from(&r.revision);

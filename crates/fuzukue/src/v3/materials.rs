@@ -29,6 +29,7 @@ const RULE: u32 = 0xe1e8e5;
 const RED: u32 = 0xa2372b;
 
 struct Text {
+    pdf: Option<String>,
     source: String,
     sha: String,
 }
@@ -36,6 +37,7 @@ impl Text {
     fn new(source: String) -> Self {
         Self {
             sha: stamp(&source),
+            pdf: None,
             source,
         }
     }
@@ -59,17 +61,26 @@ impl Shelf {
         self.local.get(name).or_else(|| self.folder.get(name))
     }
     fn add(&mut self, name: String, text: String) -> Result<()> {
+        self.add_import(name, text, None)
+    }
+    fn add_import(&mut self, name: String, text: String, pdf: Option<String>) -> Result<()> {
         ensure!(
             self.text(&name).is_none() && !self.pins.contains_key(&name),
             tr!("v3-material-exists")
         );
+        let Self { local, .. } = self;
         ensure!(
-            self.local.len() < 64
-                && self.local.values().map(|s| s.source.len()).sum::<usize>() + text.len()
-                    <= MAX_TOTAL,
+            local.len() < 64
+                && local.values().map(|s| s.source.len()).sum::<usize>() + text.len() <= MAX_TOTAL,
             tr!("v3-open-limit")
         );
-        self.local.insert(name, Text::new(text));
+        local.insert(
+            name,
+            Text {
+                pdf,
+                ..Text::new(text)
+            },
+        );
         Ok(())
     }
     fn resolve<'a>(&'a self, name: &str, pin: &Pin) -> Result<&'a str> {
@@ -195,7 +206,12 @@ fn numbered_pages(text: &str) -> Result<String> {
     Ok(pages)
 }
 
+#[cfg(test)]
 async fn read_file(path: PathBuf) -> Result<(String, String)> {
+    read_version(path).await.map(|(name, text, _)| (name, text))
+}
+
+async fn read_version(path: PathBuf) -> Result<(String, String, Option<String>)> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -217,13 +233,22 @@ async fn read_file(path: PathBuf) -> Result<(String, String)> {
         Ok(bytes)
     })
     .await?;
-    imported(name, bytes).await
+    with_version(name, bytes).await
 }
 
-async fn read_import(choice: Choice, servers: Servers) -> Result<(String, String)> {
+async fn with_version(name: String, bytes: Vec<u8>) -> Result<(String, String, Option<String>)> {
+    let pdf = name
+        .to_ascii_lowercase()
+        .ends_with(".pdf")
+        .then(|| stamp(&bytes));
+    let (name, text) = imported(name, bytes).await?;
+    Ok((name, text, pdf))
+}
+
+async fn read_import(choice: Choice, servers: Servers) -> Result<(String, String, Option<String>)> {
     let name = choice.name()?;
     match choice {
-        Choice::Local(file) => read_file(file.path).await,
+        Choice::Local(file) => read_version(file.path).await,
         Choice::Server { server, path, .. } => {
             let bytes = smol::unblock(move || -> Result<_> {
                 let Reply::Material { bytes } = servers
@@ -242,7 +267,7 @@ async fn read_import(choice: Choice, servers: Servers) -> Result<(String, String
                 Ok(data)
             })
             .await?;
-            imported(name, bytes).await
+            with_version(name, bytes).await
         }
     }
 }
@@ -429,6 +454,11 @@ impl Materials {
         cx.notify();
     }
 
+    pub(crate) fn pdf_matches(&self, name: &str, version: &str) -> bool {
+        let Shelf { local, .. } = &self.shelf;
+        local.get(name).and_then(|t| t.pdf.as_deref()) == Some(version)
+    }
+
     pub(super) fn pick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             return;
@@ -446,8 +476,8 @@ impl Materials {
             let _ = view.update_in(cx, |this, w, cx| {
                 this.loading = false;
                 if let Some(result) = result {
-                    match result.and_then(|(name, text)| {
-                        this.shelf.add(name.clone(), text)?;
+                    match result.and_then(|(name, text, pdf)| {
+                        this.shelf.add_import(name.clone(), text, pdf)?;
                         Ok(name)
                     }) {
                         Ok(name) => this.open(&name, w, cx),
@@ -815,7 +845,7 @@ mod tests {
         };
         let text = smol::block_on(read_import(choice, servers))?;
         thread.join().unwrap()?;
-        Ok(text)
+        Ok((text.0, text.1))
     }
 
     #[test]
