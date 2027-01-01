@@ -303,17 +303,69 @@ fn respond(workspace: &mut Workspace, request: Value) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
+// Allow the entire 512 KiB edit plus JSON-RPC framing and metadata.
+const MAX_FRAME: u64 = 1024 * 1024;
+
+// For an oversized frame, let serde skip params and recover the RPC id even
+// when it follows params. Never consume bytes belonging to the next request.
+struct LineTail<'a, R> {
+    input: &'a mut R,
+    done: bool,
+}
+
+impl<R: BufRead> Read for LineTail<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.done || out.is_empty() {
+            return Ok(0);
+        }
+        let buf = self.input.fill_buf()?;
+        let part = &buf[..buf.len().min(out.len())];
+        let n = part
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(part.len(), |i| i + 1);
+        self.done = part[..n].ends_with(b"\n");
+        out[..n].copy_from_slice(&part[..n]);
+        self.input.consume(n);
+        Ok(n)
+    }
+}
+
+fn oversized(line: &[u8], input: &mut impl BufRead) -> io::Result<Option<Value>> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        id: Option<Value>,
+    }
+    let mut tail = LineTail { input, done: false };
+    let frame = line.chain(&mut tail).take(MAX_SNAPSHOT);
+    let envelope = serde_json::from_reader::<_, Envelope>(frame);
+    // On malformed JSON the decoder may have stopped before the newline.
+    if !tail.done {
+        tail.input.skip_until(b'\n')?;
+    }
+    Ok(match envelope {
+        Ok(Envelope { id: None }) => None,
+        Ok(Envelope { id: Some(id) }) if id.is_string() || id.is_number() => Some(error(
+            &id, -32602, "MCP request exceeds 1 MiB. No changes applied. Split edits and use the latest revision.",
+        )),
+        _ => Some(error(&Value::Null, -32600, "Invalid oversized MCP request")),
+    })
+}
+
 fn run(workspace: &mut Workspace, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
-        if (&mut input).take(128 * 1024).read_until(b'\n', &mut line)? == 0 {
+        if (&mut input).take(MAX_FRAME).read_until(b'\n', &mut line)? == 0 {
             return Ok(());
         }
-        ensure!(line.ends_with(b"\n"), "Incomplete or oversized MCP frame");
-        let response = match serde_json::from_slice(&line) {
-            Ok(value) => respond(workspace, value),
-            Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
+        let response = if !line.ends_with(b"\n") {
+            oversized(&line, &mut input)?
+        } else {
+            match serde_json::from_slice(&line) {
+                Ok(value) => respond(workspace, value),
+                Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
+            }
         };
         if let Some(reply) = response {
             serde_json::to_writer(&mut output, &reply)?;
@@ -433,6 +485,48 @@ mod tests {
         ] {
             assert!(scope.call(&read(json!({"name":name}))).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn large_and_oversized_requests_keep_the_next_frame_intact() -> Result<()> {
+        let mut input = Vec::new();
+        for size in [128 * 1024 + 1, MAX_FRAME, MAX_FRAME + 1] {
+            let mut frame = br#"{"jsonrpc":"2.0","method":"ping","params":{"data":""#.to_vec();
+            let suffix = format!("\"}},\"id\":{size}}}\n");
+            frame.resize(size as usize - suffix.len(), b'x');
+            input.extend(frame);
+            input.extend(suffix.as_bytes());
+        }
+        // Malformed input and a notification must not swallow the next ping.
+        input.extend(vec![b'!'; MAX_FRAME as usize + 8]);
+        writeln!(input)?;
+        writeln!(
+            input,
+            "{}",
+            json!({"method":"notice","params":"長".repeat(400000)})
+        )?;
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"ping","id":"ok"})
+        )?;
+        let mut out = Vec::new();
+        run(
+            &mut fixture(false),
+            io::BufReader::with_capacity(397, &input[..]),
+            &mut out,
+        )?;
+        let frames = serde_json::Deserializer::from_slice(&out)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(frames.len(), 5);
+        assert_eq!(frames[0]["result"], json!({}));
+        assert_eq!(frames[1]["result"], json!({}));
+        assert_eq!(frames[2]["id"], MAX_FRAME + 1);
+        assert_eq!(frames[2]["error"]["code"], -32602);
+        assert_eq!(frames[3]["error"]["code"], -32600);
+        assert_eq!(frames[4]["id"], "ok");
         Ok(())
     }
 

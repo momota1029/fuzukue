@@ -470,6 +470,11 @@ impl Bridge {
             } else {
                 description.to_owned()
             };
+            let description = if name == "project_edit" {
+                format!("{description} At most {} replacements and 512 KiB of UTF-8 JSON per edit. Split larger edits, verify each save and use its returned revision.", edit::MAX_REPLACEMENTS)
+            } else {
+                description
+            };
             out["tools"].as_array_mut().unwrap().push(json!({"name":name,"description":description,
             "annotations":{"readOnlyHint":!writes,"destructiveHint":writes && name == "project_edit","openWorldHint":false},
             "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}}));
@@ -537,7 +542,7 @@ impl Bridge {
                 tool("project_tex_document", "Convert a complete TeX or Beamer entry, including literal project inputs. Pass its project_read revision. Automatically checks a matching compiled PDF, including output/. Report the reference_pdf status. Propose a sibling .yu file with the same stem and a .yu.map.json alongside the TeX entry. No TeX execution.",
                     json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"overwrite":{"type":"boolean","description":"Only when the user requests replacing an earlier import. Back up the previous .yu and map before updating the same paths. Defaults to false."}}),required(vec!["path","revision"]));
                 tool("project_edit", "Propose changes to one existing .yu, .tex, .sty, .cls, .inc, .def, .md, .markdown, .bib, .bibtex or .lean file. Use project_read revision. Give unique non-overlapping exact excerpts and replacements against that revision, all changes in one call. Human review required.",
-                    json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"replacements":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"properties":{"before":{"type":"string","minLength":1},"after":{"type":"string"}},"required":["before","after"]}}}),required(vec!["path","revision","replacements"]));
+                    json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"replacements":{"type":"array","minItems":1,"maxItems":edit::MAX_REPLACEMENTS,"items":{"type":"object","additionalProperties":false,"properties":{"before":{"type":"string","minLength":1},"after":{"type":"string"}},"required":["before","after"]}}}),required(vec!["path","revision","replacements"]));
                 tool("project_tex_draft", "Propose one TeX section as a new folder containing main.yu and main.yu.map.json. Pass revision and section start from project_tex_sections. The optional draft.math summary counts converted and literal formulas, generated definitions and uses, and groups formulas by kind and failure reason. A person reviews both files before saving. Does not confirm translations.",
                     json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"section":{"type":"integer","minimum":0},"folder":{"type":"string","description":"New single directory name at workspace root"}}),
                     required(vec!["path","revision","section","folder"]));
@@ -693,6 +698,7 @@ impl Bridge {
                     revision: field("revision")?.into(),
                     replacements: serde_json::from_value(args["replacements"].clone())?,
                 };
+                edit::check_size(&edit)?;
                 let mut checked =
                     self.query(&project, WorkspaceOp::CheckEdit { edit: edit.clone() })?;
                 let lines = if checked.is_array() {

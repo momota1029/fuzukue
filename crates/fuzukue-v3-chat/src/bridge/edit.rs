@@ -4,6 +4,22 @@ use super::Project;
 use anyhow::{ensure, Context, Result};
 use fuzukue_v3::{stamp, ProjectEdit};
 
+pub(super) const MAX_REPLACEMENTS: usize = 64;
+
+// Validate before forwarding to the desktop (which hides path errors), and
+// again at the file boundary for requests from other clients.
+pub(super) fn check_size(edit: &ProjectEdit) -> Result<()> {
+    ensure!(
+        (1..=MAX_REPLACEMENTS).contains(&edit.replacements.len()),
+        "project_edit needs 1 to {MAX_REPLACEMENTS} replacements. Split changes and use the latest revision after each save."
+    );
+    ensure!(
+        serde_json::to_vec(edit)?.len() <= 512 * 1024,
+        "project_edit exceeds 512 KiB of UTF-8 JSON. Split changes and use the latest revision after each save."
+    );
+    Ok(())
+}
+
 pub(super) fn normalize_lines(original: &str, s: &str) -> String {
     if original.contains("\r\n") && !original.replace("\r\n", "").contains('\n') {
         s.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -41,7 +57,7 @@ impl Project {
         }
         // Add the status line as a separate hunk if possible. An excerpt
         // spanning the header must be shown as one combined replacement.
-        if checked.replacements.len() < 64 {
+        if checked.replacements.len() < MAX_REPLACEMENTS {
             checked
                 .replacements
                 .push(super::cards::excerpt(&draft, &text)?);
@@ -80,11 +96,7 @@ impl Project {
             ),
             "This project file is read-only"
         );
-        ensure!(
-            (1..=64).contains(&edit.replacements.len())
-                && serde_json::to_vec(edit)?.len() <= 512 * 1024,
-            "Invalid replacement count or size"
-        );
+        check_size(edit)?;
         let text = String::from_utf8(self.read_bytes(&edit.path, false)?)?;
         ensure!(
             !text.contains('\0') && stamp(&text) == edit.revision,
