@@ -223,14 +223,27 @@ fn display_edges(content: &str) -> Option<(bool, bool)> {
 
 // A length following \\ belongs to that line, not to a new paragraph.
 // Keep relative units until the renderer knows the size at the break.
-fn spaced_break(tail: &str) -> Option<(String, &str)> {
+fn spaced_break(tail: &str, before_graphic: bool) -> Option<(String, &str)> {
     let (length, rest) = option(tail)?;
     let s = length.trim();
     let unit = ["pt", "bp", "mm", "cm", "in", "ex", "em"]
         .into_iter()
         .find(|&u| s.ends_with(u))?;
     let n: f64 = s.strip_suffix(unit)?.trim().parse().ok()?;
-    if !n.is_finite() || n.abs() > 10000. || !jsclasses::continues_text(rest) {
+    if !n.is_finite() || n.abs() > 10000. {
+        return None;
+    }
+    if before_graphic {
+        // A resized TikZ picture can be narrower than its column. A
+        // vertical skip alone would let it share the heading's line.
+        let (new, next) = jsclasses::after_block(rest);
+        if new
+            || !(next.starts_with(r"\begin{tikzpicture}")
+                || matches!(command(next), Some(("resizebox" | "includegraphics", _))))
+        {
+            return None;
+        }
+    } else if !jsclasses::continues_text(rest) {
         return None;
     }
     let value = theme::native::number(n);
@@ -259,7 +272,8 @@ fn inline_color_body(mut body: &str, breaks: bool) -> bool {
                 return false;
             }
             "\\" if !breaks
-                || (tail.trim_start().starts_with(['*', '[']) && spaced_break(tail).is_none())
+                || (tail.trim_start().starts_with(['*', '['])
+                    && spaced_break(tail, false).is_none())
                 || !jsclasses::continues_text(tail) =>
             {
                 return false;
@@ -599,6 +613,52 @@ Outside
             "{suffix:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn beamer_column_heading_break_before_a_graphic_keeps_its_unit() {
+    for graphic in [
+        r"\begin{tikzpicture}",
+        r"\resizebox{3cm}{!}{",
+        r"\includegraphics{pic}",
+    ] {
+        let tail = format!("[2mm]\n{graphic}");
+        assert_eq!(
+            spaced_break(&tail, true),
+            Some((r#"\linebreak(unit="mm", 2.0)"#.into(), &tail[5..]))
+        );
+        assert!(spaced_break(&tail, false).is_none());
+    }
+    assert!(spaced_break("[2mm]\n\n\\begin{tikzpicture}", true).is_none());
+    assert!(spaced_break("[2mm]\\end{column}", true).is_none());
+}
+
+#[test]
+fn beamer_column_skip_keeps_the_paragraph_before_it() -> Result<()> {
+    let source = r"\documentclass{beamer}
+\begin{document}
+\begin{frame}
+\begin{columns}[t]
+\begin{column}{0.48\textwidth}
+\centering
+\textbf{Heading}
+
+\medskip
+Body
+\end{column}
+\begin{column}{0.48\textwidth}Right\end{column}
+\end{columns}
+\end{frame}
+\end{document}";
+    let doc = Document::parse(source, false)?;
+    assert!(
+        doc.markers
+            .windows(2)
+            .any(|pair| pair == [r"\new_par()", r"\medskip()"]),
+        "{:?}",
+        doc.markers
+    );
     Ok(())
 }
 
@@ -6159,6 +6219,12 @@ impl Document {
                         self.emit(format!(r"\after_line({pt}.0)"));
                         next = jsclasses::after_control_word(t);
                     } else {
+                        // In a column, an explicit paragraph before the
+                        // skip keeps the next graphic off the heading's
+                        // line and out of the column's reference height.
+                        if self.picture_width.is_some() && after_paragraph(before) {
+                            self.display_paragraph();
+                        }
                         self.paragraph();
                         self.emit(format!(r"\{cmd}()"));
                         self.paragraph();
@@ -6193,15 +6259,15 @@ impl Document {
                     self.emit(format!(r#"\appendix({option}"{level}")"#));
                     self.paragraph();
                 }
-                "\\" if !self.slides
+                "\\" if (!self.slides || self.stock_deck() && self.picture_width.is_some())
                     && !self.ams_manual
                     && !self.centered
                     && self.lists.is_empty()
                     && !self.text.trim_end().is_empty()
                     && !after_paragraph(&self.text)
-                    && spaced_break(t).is_some() =>
+                    && spaced_break(t, self.slides).is_some() =>
                 {
-                    let (code, tail) = spaced_break(t).unwrap();
+                    let (code, tail) = spaced_break(t, self.slides).unwrap();
                     self.text
                         .truncate(self.text.trim_end_matches([' ', '\t', '\r', '\n']).len());
                     self.emit(code);
