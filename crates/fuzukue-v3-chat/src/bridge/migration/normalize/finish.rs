@@ -760,6 +760,17 @@ impl Document {
                 if insert.starts_with(' ') && old[..at - 1].ends_with(['(', '[', ' ', '\n']) {
                     insert.remove(0);
                 }
+                // TeX discards spaces before a temporary text atom. When
+                // its quotes disappear, keep e.g. \qquad\left. as wide lr(.
+                // A preceding Unicode spelling already ends in a separator.
+                if insert.starts_with(char::is_alphabetic)
+                    && old[..at - 1].ends_with(|c: char| {
+                        c.is_alphanumeric()
+                            && (c.is_ascii() || fuzukue_v3::math::spelling(c).is_none())
+                    })
+                {
+                    insert.insert(0, ' ');
+                }
                 let next = &rest[1..];
                 if insert.ends_with(' ')
                     && (next.starts_with([')', ']', ',', ' ', '\n', '^', '_'])

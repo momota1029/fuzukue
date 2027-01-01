@@ -1014,9 +1014,6 @@ impl Document {
         self.formula_body(s, depth, MathContext::ArrayCell)
     }
     fn evaluation_bar(&mut self, body: &str, depth: usize) -> Result<()> {
-        if self.text.ends_with(char::is_alphanumeric) || ends_word(&self.text) {
-            self.text.push(' ');
-        }
         self.atom("lr(");
         self.math_text(body.trim(), depth + 1)?;
         self.atom(" |)");
@@ -1773,17 +1770,27 @@ impl Document {
                 // pair. An ordinary mid would add two relation spaces.
                 "middle" => {
                     let mark = t.trim_start();
-                    if let Some(tail) = mark.strip_prefix('|') {
-                        self.text.push_str(r"\middle| ");
+                    if let Some(tail) = mark.strip_prefix('|').or_else(|| {
+                        command(mark).and_then(|(name, tail)| (name == "vert").then_some(tail))
+                    }) {
+                        // A one-sided pair has already been split into
+                        // separate symbols, e.g. at an aligned row break.
+                        // Keep a math bar without relation glue. Emitting
+                        // \middle outside a pair loses the entire display.
+                        if fences.last() == Some(&true) {
+                            self.atom(" | ");
+                            self.notes.insert(
+                                "片側の括弧を省いた式の中央の縦線は伸縮せずに配置。高さを確認"
+                                    .into(),
+                            );
+                        } else {
+                            self.text.push_str(r"\middle| ");
+                        }
                         s = tail;
-                    } else if let Some((name @ ("vert" | "mid"), tail)) = command(mark) {
+                    } else if let Some(("mid", tail)) = command(mark) {
                         // Keep the previous recovery for \middle\mid,
                         // where the second command is not a delimiter.
-                        self.text.push_str(if name == "vert" {
-                            r"\middle| "
-                        } else {
-                            r"\mid "
-                        });
+                        self.text.push_str(r"\mid ");
                         s = tail;
                     } else {
                         self.text.push_str(raw);

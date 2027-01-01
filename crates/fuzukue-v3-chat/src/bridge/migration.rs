@@ -6059,6 +6059,8 @@ Normal again.
 \[x|_0+\left|z\right|\]
 \[\eval{\frac{a}{b}}_0^1\]
 \[\left.\left.y\right|_a\right\vert_b^c\]
+\[a,\qquad \left.x\right|_0\]
+\[\alpha\left.y\right|_1\]
 \end{document}",
             &[
                 "lr(frac(d,d t)f(t) |)_(t=0)",
@@ -6066,6 +6068,27 @@ Normal again.
                 "x|_0+abs(z)",
                 "lr(frac(a,b) |)_0^1",
                 "lr(lr(y |)_a |)_b^c",
+                "a,wide lr(x |)_0",
+                "alpha lr(y |)_1",
+            ],
+        )
+    }
+    #[test]
+    fn a_middle_bar_next_to_an_invisible_fence_keeps_both_rows_editable() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\[\begin{aligned}
+  A&=\left\{x>0\ \middle|\right.\\
+  &\left.y\le x\right\}
+\end{aligned}\]
+\[\left\{a\middle\vert b\right\}\]
+\end{document}",
+            &[
+                "brace.l x>0 space | ;",
+                "y <= x brace.r",
+                "lr(brace.l a middle(bar) b brace.r)",
             ],
         )
     }
