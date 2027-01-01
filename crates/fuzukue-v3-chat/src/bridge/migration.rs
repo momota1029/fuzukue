@@ -6006,6 +6006,35 @@ Normal again.
     }
 
     #[test]
+    fn a_wrapped_inline_formula_keeps_the_local_size_inside_the_sentence() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+Before {\small $x
+=y$} after.
+
+And {\footnotesize \(u
+=v\)} again.
+
+{\small \[a=b\]}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let markers = doc.markers.join(" ");
+        for prefix in [r"\small[", r"\footnotesize[", r"\small{"] {
+            assert!(markers.contains(prefix), "{prefix} in {markers}");
+        }
+        verify_layout_fixture(
+            input,
+            &[
+                r"Before \small[$",
+                "$] after.",
+                r"And \footnotesize[$",
+                "$] again.",
+                r"\small:",
+            ],
+        )
+    }
+
+    #[test]
     fn one_line_display_groups_restore_the_surrounding_font() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsmath}

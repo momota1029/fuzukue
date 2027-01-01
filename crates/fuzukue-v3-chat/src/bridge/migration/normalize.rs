@@ -2795,6 +2795,12 @@ impl Document {
                         None
                     };
                     let multi = size.is_some() && self.breaks_phrase(content);
+                    // Line endings and matrix rows inside one inline formula
+                    // belong to the formula, not to the surrounding paragraph.
+                    let inline_formula = size.is_some()
+                        && math(content).is_some_and(|(left, _, _, rest)| {
+                            matches!(left, "$" | r"\(" | r"\begin{math}") && rest.is_empty()
+                        });
                     let block_size = displays.is_some()
                         || multi
                         // A named class size selects its own line spacing.
@@ -2808,6 +2814,7 @@ impl Document {
                                 || command(content).is_some_and(|(name, _)| name == "noindent"))
                         || size.is_some()
                             && !self.slides
+                            && !inline_formula
                             && (content.contains(['\n', '\r']) || content.contains(r"\\"));
                     if self.talkstyle
                         && !block_size
@@ -2919,10 +2926,11 @@ impl Document {
                         !block_size
                             && !custom_title
                             && !content.is_empty()
-                            && !content.contains('\n')
-                            && !content.contains(r"\\")
-                            && !content.contains(r"\[")
-                            && !content.contains(r"\begin")
+                            && (inline_formula
+                                || !content.contains('\n')
+                                    && !content.contains(r"\\")
+                                    && !content.contains(r"\[")
+                                    && !content.contains(r"\begin"))
                     });
                     // The skip is a block. Both the font size and any face
                     // declarations must start and end inside that block.
