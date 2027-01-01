@@ -381,45 +381,32 @@ fn fixed_fence<'a>(cmd: &str, input: &'a str, operand: bool) -> Option<(String, 
         return None;
     }
     let input = input.trim_start();
-    let (mark, tail) = if let Some((name, rest)) = command(input) {
-        let symbol = match name {
-            "{" | "lbrace" => "brace.l",
-            "}" | "rbrace" => "brace.r",
-            "langle" => "angle.l",
-            "rangle" => "angle.r",
-            "lfloor" => "floor.l",
-            "rfloor" => "floor.r",
-            "lceil" => "ceil.l",
-            "rceil" => "ceil.r",
-            "lvert" | "rvert" | "vert" => "bar",
-            "|" | "lVert" | "rVert" | "Vert" => "norm",
-            _ => return None,
-        };
-        (symbol, rest)
-    } else {
-        let symbol = match input.as_bytes().first()? {
-            b'(' => "paren.l",
-            b')' => "paren.r",
-            b'[' => "bracket.l",
-            b']' => "bracket.r",
-            b'|' => "bar",
-            b'/' => "slash",
-            _ => return None,
-        };
-        (symbol, &input[1..])
+    // Keep the size visible to Yuami while it chooses the surrounding
+    // fences. A temporary text token would make \abs{\bigl(x\bigr)}
+    // indistinguishable from \abs{x} until after that choice.
+    let (mark, tail) = arg(input)?;
+    let (class, mark) = match mark {
+        "(" | "[" | r"\{" | r"\lbrace" | r"\langle" | r"\lfloor" | r"\lceil" => ("mathopen", mark),
+        ")" | "]" | r"\}" | r"\rbrace" | r"\rangle" | r"\rfloor" | r"\rceil" => ("mathclose", mark),
+        "|" | r"\lvert" | r"\rvert" | r"\vert" if wrapper.is_some() || cmd.ends_with('m') => {
+            ("mathrel", "|")
+        }
+        "|" | r"\lvert" | r"\rvert" | r"\vert" => ("mathord", "|"),
+        r"\|" | r"\lVert" | r"\rVert" | r"\Vert" => ("mathord", r"\|"),
+        "/" => ("mathord", "/"),
+        _ => return None,
     };
-    let (mark, tail) = match wrapper {
-        Some(after) if mark == "bar" && tail.is_empty() => ("mid", after),
+    let tail = match wrapper {
+        Some(after) if class == "mathrel" && tail.is_empty() => after,
         Some(_) => return None,
-        None if mark == "bar" && cmd.ends_with('m') => ("mid", tail),
-        None => (mark, tail),
+        None => tail,
     };
-    let gap = if operand && cmd == size && mark.ends_with(".l") {
-        "thin "
+    let gap = if operand && cmd == size && class == "mathopen" {
+        r"\,"
     } else {
         ""
     };
-    Some((format!(" {gap}{size}({mark}) "), tail))
+    Some((format!(r"{gap}\{class}{{\{size}{mark}}}"), tail))
 }
 
 #[test]
@@ -428,12 +415,12 @@ fn fixed_mid_keeps_the_relation_class_and_the_rest_of_the_formula() {
         for mark in ["|", r"\vert"] {
             let suffix = format!("{mark} x");
             let wrapped = format!(r"{{ \{size}{mark} }} x");
-            let expected = Some((format!(" {size}(mid) "), " x"));
+            let expected = Some((format!(r"\mathrel{{\{size}|}}"), " x"));
             assert_eq!(fixed_fence(&format!("{size}m"), &suffix, false), expected);
             assert_eq!(fixed_fence("mathrel", &wrapped, false), expected);
             assert_eq!(
                 fixed_fence(size, &suffix, false),
-                Some((format!(" {size}(bar) "), " x"))
+                Some((format!(r"\mathord{{\{size}|}}"), " x"))
             );
         }
     }
@@ -1387,7 +1374,7 @@ impl Document {
                 }
             }
             if let Some((symbol, rest)) = fixed_fence(cmd, t, operands.remove(&t.len())) {
-                self.atom(&symbol);
+                self.text.push_str(&symbol);
                 s = rest;
                 continue;
             }
@@ -2077,14 +2064,6 @@ impl Document {
                     self.math_text(v, depth + 1)?;
                     self.text.push('}');
                     s = tail;
-                }
-                "varlimsup" | "varliminf" | "varinjlim" | "varprojlim" => {
-                    self.atom(match cmd {
-                        "varlimsup" => r#" limits("lim sup") "#,
-                        "varliminf" => r#" limits("lim inf") "#,
-                        "varinjlim" => r#" limits("inj lim") "#,
-                        _ => r#" limits("proj lim") "#,
-                    });
                 }
                 "smash" if group(skip_option(t)).is_some() => {
                     let (v, tail) = group(skip_option(t)).unwrap();

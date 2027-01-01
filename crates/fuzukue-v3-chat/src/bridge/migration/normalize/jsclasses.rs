@@ -1969,6 +1969,14 @@ fn equation_reference_joins_a_japanese_group_across_a_soft_endline() {
     let join = |s| Japanese::joined_line(None, r"\emph{例。}", "]", s, &macros);
     assert_eq!(join("\n  \\eqref{x}"), Some(r"\eqref{x}"));
     assert_eq!(join("\r\n\\eqref{x}"), Some(r"\eqref{x}"));
+    assert_eq!(join("\r\n  \\cref{x}"), Some(r"\cref{x}"));
+    assert_eq!(join("\n\\Cref{x}"), Some(r"\Cref{x}"));
+    assert_eq!(
+        join("\n{\\color[RGB]{1,2,3}次}"),
+        Some(r"{\color[RGB]{1,2,3}次}")
+    );
+    assert_eq!(join("\n{\\color{blue}\\hrule}"), None);
+    assert_eq!(join("\n\n{\\color{blue}別の段落}"), None);
     assert_eq!(join("\n\\label{x}"), None);
     assert_eq!(join("\n\n\\eqref{x}"), None);
 }
@@ -2023,11 +2031,17 @@ impl Japanese {
         let inline = rest.starts_with(|c: char| c.is_ascii_alphanumeric())
             || rest.starts_with(r"\(")
             || rest.starts_with('$') && !rest.starts_with("$$")
+            // A colour declaration need not start a block. Inspect only
+            // the arguments and the first character after the colour.
+            || rest.strip_prefix('{')
+                .and_then(|s| super::command(s.trim_start()))
+                .is_some_and(|(cmd, args)| cmd == "color"
+                    && group(skip_option(args)).is_some_and(|(_, s)| s.trim_start().starts_with(japanese)))
             || super::command(rest).is_some_and(|(name, _)| {
                 style(name)
                     || matches!(
                         name,
-                        "nolinkurl" | "url" | "href" | "hyperref" | "pageref" | "ref" | "eqref"
+                        "nolinkurl" | "url" | "href" | "hyperref" | "pageref" | "ref" | "eqref" | "cref" | "Cref"
                     )
                     || macros.get(name).is_some_and(|(arity, body)| {
                         *arity == 1

@@ -2971,7 +2971,14 @@ impl Document {
                     }
                     let accent = color.filter(|_| !custom_title).filter(|_| {
                         !block_size
-                            && !content.contains(['\n', '\r'])
+                            // A soft source wrap inside a Japanese paragraph
+                            // still belongs to the same colour group. Let the
+                            // normal scanner decide which spaces to retain.
+                            && (!content.contains(['\n', '\r'])
+                                || self.layout.js.is_some()
+                                    && !content.lines().any(|line| line.trim().is_empty())
+                                    && inline_color_body(content, false)
+                                    && !self.breaks_phrase(content))
                             && !content.contains(r"\begin")
                             && !content.contains(r"\\")
                             && self.layout.slide_gap.is_none()

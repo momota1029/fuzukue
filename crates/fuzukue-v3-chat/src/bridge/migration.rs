@@ -2430,6 +2430,29 @@ in both versions.
     }
 
     #[test]
+    fn fixed_absolute_values_keep_explicit_inner_sizes() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\newcommand{\abs}[1]{\lvert#1\rvert}
+\begin{document}
+$\abs{x}$ and $\abs{\bigl(x\bigr)}$.
+
+$\lvert\Bigl[y\Bigr]\rvert$ and $\left|\biggl(z\biggr)\right|$.
+
+$\abs{\Biggl\langle u\Biggr\rangle}$.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "abs(x)",
+                "fixed(| big(paren.l) x big(paren.r) |)",
+                "fixed(| Big(bracket.l) y Big(bracket.r) |)",
+                "lr(| bigg(paren.l) z bigg(paren.r) |)",
+                "fixed(| Bigg(angle.l) u Bigg(angle.r) |)",
+            ],
+        )
+    }
+
+    #[test]
     fn sized_operator_arguments_keep_their_thin_space_across_scripts() -> Result<()> {
         let input = r"\documentclass{amsart}
 \begin{document}
@@ -2504,6 +2527,21 @@ Write $A_{1:k}$ or $B_{a\colon b}$.
                 "a colon b",
                 "underbrace(big(paren.l)",
             ],
+        )
+    }
+
+    #[test]
+    fn variant_limits_keep_their_arrows_and_rules() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+Compare $\varprojlim_i X$ and $\varinjlim_j X$.
+\[
+\varliminf_n x_n \leq \varlimsup_n x_n
+\]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &["varprojlim_i", "varinjlim_j", "varliminf_n", "varlimsup_n"],
         )
     }
 
@@ -3103,6 +3141,37 @@ The same holds for $y$.
                 "2. もう一つの項目。",
             ],
         )
+    }
+
+    #[test]
+    fn japanese_soft_endline_keeps_the_colour_and_live_reference_together() -> Result<()> {
+        let tex = r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{xcolor}
+\usepackage{cleveref}
+\begin{document}
+\section{例}\label{first}
+まず，
+  \Cref{first}を見る。
+  {\color{blue}次は
+  \cref{first}の続きで，
+  確かめる。}終わり。
+
+ここで \Cref{first}に戻る。
+
+色も
+  {\color{blue}前に{\color{red}\Cref{first}}後ろ}。
+\end{document}";
+        for input in [tex, &tex.replace('\n', "\r\n")] {
+            verify_layout_fixture(
+                input,
+                &[
+                    r"まず，\Cref:sec_first;を見る。\textcolor(0,0,255)[次は\cref:sec_first;の続きで，確かめる。]終わり。",
+                    r"ここで \Cref:sec_first;に戻る。",
+                    r"色も\textcolor(0,0,255)[前に\textcolor(255,0,0)[\Cref:sec_first;]後ろ]。",
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     #[test]

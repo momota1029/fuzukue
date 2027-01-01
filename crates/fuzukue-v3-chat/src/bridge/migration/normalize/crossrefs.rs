@@ -5,6 +5,43 @@ use super::*;
 
 type ReferenceNames = BTreeMap<(String, bool), (String, String)>;
 
+// A separator can include leading and trailing spaces. Unlike a heading,
+// " and~" must retain both its breakable space and its tie to the number.
+// Never copy a user-defined control word into a live style command.
+fn literal_conjunction(mut text: &str) -> Option<String> {
+    let mut out = String::new();
+    while let Some(c) = text.chars().next() {
+        if let Some((cmd, tail)) = command(text) {
+            text = tail;
+            match cmd {
+                "nobreakspace" => {
+                    text = tail.trim_start_matches(' ');
+                    text = text.strip_prefix("{}").unwrap_or(text);
+                    out.push('\u{a0}');
+                }
+                " " | "&" | "#" | "$" | "_" | "%" | "{" | "}" => out.push_str(cmd),
+                _ => return None,
+            }
+        } else if let Some((mark, n)) = text_ligature(text) {
+            out.push(mark);
+            text = &text[n..];
+        } else {
+            text = &text[c.len_utf8()..];
+            match c {
+                '\\' | '{' | '}' | '#' | '$' | '&' | '%' | '^' | '_' => return None,
+                '~' => out.push('\u{a0}'),
+                ' ' => {
+                    out.push(' ');
+                    text = text.trim_start_matches(' ');
+                }
+                c if c.is_control() => return None,
+                _ => out.push(c),
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 #[derive(Default)]
 pub(super) struct CrossRefs {
     names: BTreeMap<String, (String, String)>,
@@ -200,12 +237,12 @@ impl CrossRefs {
         ))
     }
 
-    pub(super) fn settings(&self) -> Vec<String> {
+    pub(super) fn settings(&self, macros: &BTreeMap<String, (usize, String)>) -> Vec<String> {
         if !self.active {
             return vec![];
         }
         let mut out = vec![];
-        let flags: Vec<_> = [
+        let mut flags: Vec<_> = [
             (self.name_in_link, "linked=true"),
             (self.capitalize, "capitalize=true"),
             (self.full_names, "full=true"),
@@ -213,8 +250,15 @@ impl CrossRefs {
             (self.uncompressed, "compress=false"),
         ]
         .into_iter()
-        .filter_map(|(on, flag)| on.then_some(flag))
+        .filter_map(|(on, flag)| on.then(|| flag.to_owned()))
         .collect();
+        for key in ["pair", "middle", "last", "range"] {
+            if let Some((0, body)) = macros.get(&format!("cref{key}conjunction")) {
+                if let Some(text) = literal_conjunction(body) {
+                    flags.push(format!(r#"{key}="{}""#, verbatim::quoted(&text, false)));
+                }
+            }
+        }
         if !flags.is_empty() {
             out.push(format!("\\ref_style({})", flags.join(", ")));
         }
@@ -1181,6 +1225,40 @@ Text
     }
 
     #[test]
+    fn cleveref_conjunctions_stay_in_the_style_not_in_the_label_list() -> Result<()> {
+        let input = r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage[nameinlink]{cleveref}
+\newcommand{\crefpairconjunction}{および}
+\newcommand{\crefmiddleconjunction}{，}
+\newcommand{\creflastconjunction}{，および}
+\newcommand{\crefrangeconjunction}{から}
+\begin{document}
+\section{甲}\label{a}
+\section{乙}\label{b}
+\Cref{a,b}。
+\end{document}";
+        let doc = Document::parse(input, false)?;
+        assert_eq!(
+            doc.crossrefs.settings(&doc.macros)[0],
+            r#"\ref_style(linked=true, pair="および", middle="，", last="，および", range="から")"#
+        );
+        assert_eq!(
+            doc.crossrefs.groups.values().copied().collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(literal_conjunction(" or~").as_deref(), Some(" or\u{a0}"));
+        assert_eq!(
+            literal_conjunction(r" or\nobreakspace").as_deref(),
+            Some(" or\u{a0}")
+        );
+        assert_eq!(literal_conjunction(r" \& ").as_deref(), Some(" & "));
+        assert_eq!(literal_conjunction(" -- ").as_deref(), Some(" – "));
+        assert!(literal_conjunction(r"\unknown{Text}").is_none());
+        assert!(literal_conjunction("#1").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn upper_only_and_unused_names_do_not_generate_extra_settings() -> Result<()> {
         let input = r"\documentclass{amsart}
 \usepackage{cleveref}
@@ -1192,7 +1270,7 @@ Text
 \end{document}";
         let doc = Document::parse(input, false)?;
         assert_eq!(
-            doc.crossrefs.settings(),
+            doc.crossrefs.settings(&doc.macros),
             [r#"\ref_name("section", "Main section", plural="Main sections", capital=true)"#]
         );
         Ok(())
