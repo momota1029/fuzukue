@@ -988,7 +988,50 @@ impl Japanese {
         };
         let mag = if xe || lua_engine || nomag { 1. } else { ratio };
         let em = 10. * ratio * PT;
-        let ja = if xe {
+        let mut lmodern = false;
+        let mut xurl = false;
+        let mut cjk = false;
+        let mut fontspec = false;
+        let mut ptex_driver = flag("dvipdfmx") || flag("uplatex") || flag("platex");
+        let mut custom_cjk = false;
+        if !bx {
+            for (cmd, tail) in preamble_commands(s) {
+                match cmd {
+                    "usepackage" | "RequirePackage" => {
+                        let (args, rest) = option(tail).unwrap_or(("", tail));
+                        if let Some((names, _)) = group(rest) {
+                            ptex_driver |= args.split(',').any(|v| v.trim() == "dvipdfmx");
+                            for package in names.split(',').map(str::trim) {
+                                match package {
+                                    "lmodern" => lmodern = true,
+                                    "xurl" => xurl = true,
+                                    "xeCJK" => cjk = true,
+                                    "luatexja" | "luatexja-preset" | "CJK" | "CJKutf8"
+                                    | "pxchfon" | "otf" => custom_cjk = true,
+                                    "fontspec" | "unicode-math" | "luatexja-fontspec" => {
+                                        fontspec = true
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    "setmainfont" | "setmathfont" | "setsansfont" | "setmonofont" => {
+                        fontspec = true
+                    }
+                    "setCJKmainfont" | "setCJKsansfont" | "setCJKmonofont" => cjk = true,
+                    _ => {}
+                }
+            }
+        }
+        let standard = xe && !cjk;
+        let latin = standard && !fontspec;
+        // In a plain (u)pLaTeX article, the standard Mincho em is
+        // 0.962216 of the Latin em (jy2mc.fd). A DVI driver alone is
+        // also common in Latin-only papers, which need no scale option.
+        let ja = if latin && ptex_driver && !custom_cjk && body.chars().any(japanese) {
+            0.962216
+        } else if xe {
             1.
         } else if bx {
             value("scale")
@@ -1067,38 +1110,6 @@ impl Japanese {
             }
             layout_at = at;
         }
-        let mut lmodern = false;
-        let mut xurl = false;
-        let mut cjk = false;
-        let mut fontspec = false;
-        if !bx {
-            for (cmd, tail) in preamble_commands(s) {
-                match cmd {
-                    "usepackage" | "RequirePackage" => {
-                        if let Some((names, _)) = group(skip_option(tail)) {
-                            for package in names.split(',').map(str::trim) {
-                                match package {
-                                    "lmodern" => lmodern = true,
-                                    "xurl" => xurl = true,
-                                    "xeCJK" => cjk = true,
-                                    "fontspec" | "unicode-math" | "luatexja-fontspec" => {
-                                        fontspec = true
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    "setmainfont" | "setmathfont" | "setsansfont" | "setmonofont" => {
-                        fontspec = true
-                    }
-                    "setCJKmainfont" | "setCJKsansfont" | "setCJKmonofont" => cjk = true,
-                    _ => {}
-                }
-            }
-        }
-        let standard = xe && !cjk;
-        let latin = standard && !fontspec;
         // The lecture template owns the manuscript grid for its custom
         // heading and rule. Do not replace it with default article margins.
         if latin
@@ -1492,6 +1503,8 @@ impl Japanese {
         }
         if bx {
             param(&mut args, "japanese_scale", ja, 0.924715);
+        } else if xe {
+            param(&mut args, "japanese_scale", ja, 1.);
         }
         if xe
             && s.split_once(r"\setCJKmainfont")
@@ -2155,6 +2168,48 @@ fn jsclasses_article_chooses_fonts_from_active_declarations_only() {
     assert_eq!(
         writer(r"\setmainfont{Latin Modern Roman}"),
         "xearticle(english=true, manuscript::get())"
+    );
+}
+
+#[test]
+fn jsclasses_article_keeps_the_ptex_japanese_scale_only_for_japanese_text() {
+    let writer = |class: &str, setup: &str, body: &str| {
+        let source = format!(r"\documentclass{class}{{article}}{setup}");
+        Japanese::read(&source, body)
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    let scaled = "article(japanese_scale=0.962216, manuscript::get())";
+    let cm = "article(manuscript::get())";
+    let driver = r"\usepackage[dvipdfmx,unicode,hidelinks]{hyperref}";
+    assert_eq!(writer("", driver, "本文。"), scaled);
+    assert_eq!(writer("[uplatex]", "", "本文。"), scaled);
+    assert_eq!(writer("[dvipdfmx]", "", "本文。"), scaled);
+    assert_eq!(writer("", driver, "Text."), cm);
+    assert_eq!(writer("", "", "本文。"), cm);
+    assert_eq!(
+        writer(
+            "",
+            r"\newcommand{\unused}{\usepackage[dvipdfmx]{graphicx}}",
+            "本文。"
+        ),
+        cm
+    );
+    assert_eq!(
+        writer(
+            "",
+            r"\usepackage[dvipdfmx]{graphicx}\usepackage{xeCJK}",
+            "本文。"
+        ),
+        "xearticle(manuscript::get())"
+    );
+    assert_eq!(
+        writer(
+            "",
+            r"\RequirePackage[dvipdfmx]{graphicx}\usepackage{luatexja}",
+            "本文。"
+        ),
+        cm
     );
 }
 
