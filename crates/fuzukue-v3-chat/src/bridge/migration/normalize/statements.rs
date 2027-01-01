@@ -1041,6 +1041,19 @@ impl Document {
         self.paragraph();
         if cut < body.len() {
             self.statements.continued.insert(start);
+            // The heading and its numbered display are rendered in
+            // separate calls. A trailing group can end the paragraph
+            // before the display, even with no intervening blank line.
+            if self.layout.ams.is_some()
+                && body[..cut]
+                    .trim_end()
+                    .strip_suffix('}')
+                    .is_some_and(|inner| super::after_paragraph(inner))
+                && super::math(&body[cut..])
+                    .is_some_and(|(left, _, _, _)| !matches!(left, "$" | r"\(" | r"\begin{math}"))
+            {
+                self.display_paragraph();
+            }
             self.render(&body[cut..], depth + 1)?;
             self.paragraph();
             self.emit("}");

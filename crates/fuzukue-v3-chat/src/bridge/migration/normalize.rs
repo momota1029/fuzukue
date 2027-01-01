@@ -2476,7 +2476,8 @@ impl Document {
                     continue;
                 }
                 let track_paragraph = !matches!(l, "$" | r"\(" | r"\begin{math}")
-                    && (self.layout.js.is_some()
+                    && (self.layout.ams.is_some()
+                        || self.layout.js.is_some()
                         || self.layout.flowing
                         || self.slides && self.layout.screen.classic
                         || self.slides
@@ -2537,8 +2538,7 @@ impl Document {
                 let before_slide_skip = self.slides
                     && command(t.trim_start())
                         .is_some_and(|(s, _)| matches!(s, "smallskip" | "medskip" | "bigskip"));
-                if (track_paragraph
-                    || (self.layout.ams.is_some() && !matches!(l, "$" | r"\(" | r"\begin{math}")))
+                if track_paragraph
                     && jsclasses::new_paragraph(t)
                     && (!before_slide_skip || self.stock_deck() && l == r"\begin{equation*}")
                 {
@@ -3095,7 +3095,18 @@ impl Document {
                         self.emit("\n\n}");
                         self.paragraph();
                     }
-                    if end_paragraph && (self.slides || self.centered || point_size.is_some()) {
+                    // The group closes before the display. The ordinary
+                    // look-behind there sees '}', not the consumed \par.
+                    if end_paragraph
+                        && self.layout.ams.is_some()
+                        && math(tail.trim_start()).is_some_and(|(left, _, _, _)| {
+                            !matches!(left, "$" | r"\(" | r"\begin{math}")
+                        })
+                    {
+                        self.display_paragraph();
+                    } else if end_paragraph
+                        && (self.slides || self.centered || point_size.is_some())
+                    {
                         self.paragraph();
                     }
                     s = tail;

@@ -5458,6 +5458,47 @@ Body.
     }
 
     #[test]
+    fn ams_display_paragraphs_keep_explicit_and_grouped_breaks() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\newtheorem{cor}{Corollary}
+\begin{document}
+Same paragraph
+\[a=b\]
+Continued.
+
+\[c=d\]
+
+\[e=f\]
+{\emergencystretch=1.5em Last line.\par}
+\begin{align*}x&=y\\z&=w\end{align*}
+Then inline.\par
+$x$ and $y$.
+\begin{cor}
+{\emergencystretch=1.5em This follows.\par}
+\begin{align} a &= b. \end{align}
+\end{cor}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert_eq!(
+            doc.markers
+                .iter()
+                .filter(|s| *s == r"\new_paragraph()")
+                .count(),
+            4,
+            "{:?}",
+            doc.markers
+        );
+        verify_layout_fixture(
+            input,
+            &[
+                "Continued.\n\n\\new_paragraph()",
+                "Last line.\n\n\\new_paragraph()",
+                "This follows.\n\n    \\new_paragraph()",
+            ],
+        )
+    }
+
+    #[test]
     fn article_display_paragraphs_distinguish_a_blank_line_from_a_continuation() -> Result<()> {
         for package in ["", r"\usepackage{xeCJK}"] {
             let input = r"\documentclass{article}
