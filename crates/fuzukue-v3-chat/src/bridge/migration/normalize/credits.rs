@@ -223,13 +223,18 @@ fn short_text(raw: &str) -> Option<String> {
             if let Some((letter, rest)) = accent(cmd, tail) {
                 out.push(letter);
                 s = rest;
+            } else if let Some(letter) = latin(cmd) {
+                out.push(letter);
+                s = tail
+                    .strip_prefix("{}")
+                    .unwrap_or_else(|| jsclasses::after_control_word(tail));
             } else {
                 out.push(match cmd {
                     "&" => '&',
                     "%" => '%',
                     "#" => '#',
                     " " => ' ',
-                    _ => latin(cmd)?,
+                    _ => return None,
                 });
                 s = tail;
             }
@@ -246,6 +251,14 @@ fn short_text(raw: &str) -> Option<String> {
     }
     let value = out.split_whitespace().collect::<Vec<_>>().join(" ");
     (!value.is_empty() && value.len() <= 512).then_some(value)
+}
+
+#[test]
+fn short_titles_keep_fraction_boundaries() {
+    assert_eq!(
+        short_text(r"1\textonehalf A \& 2\textonequarter{} B").as_deref(),
+        Some("1½A & 2¼ B")
+    );
 }
 
 impl Document {

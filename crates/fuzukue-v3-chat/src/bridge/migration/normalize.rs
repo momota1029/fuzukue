@@ -742,8 +742,26 @@ fn exported_text_symbols_keep_their_order_and_leave_math_alone() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn text_fractions_consume_control_word_delimiters_but_keep_explicit_spaces() -> Result<()> {
+    let mut doc = Document::default();
+    doc.render(
+        "1\\textonequarter a2\\textonehalf\nb3\\textthreequarters{}c 4\\textonehalf{} d",
+        0,
+    )?;
+    assert_eq!(doc.text, "1¼a2½b3¾c 4½ d");
+    assert_eq!(
+        doc.heading_letters(r"第3\textonehalf 章").as_deref(),
+        Some("第3½章")
+    );
+    Ok(())
+}
+
 fn latin(cmd: &str) -> Option<char> {
     Some(match cmd {
+        "textonehalf" => '½',
+        "textonequarter" => '¼',
+        "textthreequarters" => '¾',
         "ss" => 'ß',
         "ae" => 'æ',
         "AE" => 'Æ',
@@ -5816,9 +5834,6 @@ impl Document {
                     }
                     next = tail.trim_start();
                 }
-                "textonehalf" => self.text.push('½'),
-                "textonequarter" => self.text.push('¼'),
-                "textthreequarters" => self.text.push('¾'),
                 _ if !self.macros.contains_key(cmd) && latin(cmd).is_some() => {
                     self.text.push(latin(cmd).unwrap());
                     next = t
