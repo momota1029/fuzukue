@@ -162,6 +162,29 @@ impl Document {
         }
         self.emit("}");
         self.paragraph();
+        // The generated paragraph boundary also separates the source
+        // blocks. Mark a blank line or \par from the author separately.
+        let (new, rest) = super::jsclasses::after_block(after);
+        if new
+            && !rest.is_empty()
+            && !rest.starts_with("$$")
+            && !matches!(
+                command(rest),
+                Some((
+                    "begin"
+                        | "end"
+                        | "["
+                        | "vfill"
+                        | "vspace"
+                        | "smallskip"
+                        | "medskip"
+                        | "bigskip",
+                    _
+                ))
+            )
+        {
+            self.display_paragraph();
+        }
         self.text.push_str(&format!("\\{size} "));
         Ok(Some(after))
     }

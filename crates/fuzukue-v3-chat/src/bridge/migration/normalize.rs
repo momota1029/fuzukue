@@ -542,6 +542,67 @@ fn ensured_text_symbol(body: &str) -> Option<char> {
 }
 
 #[test]
+fn beamer_prose_breaks_keep_one_paragraph_and_respect_frame_boundaries() -> Result<()> {
+    let doc = Document::parse(
+        r"\documentclass{beamer}
+\begin{document}
+\begin{frame}{Title}
+First\\
+Second\newline Third
+
+Fourth\\[2pt]Fifth
+\end{frame}
+\begin{frame}{Next}
+Last\\
+\end{frame}
+\end{document}",
+        false,
+    )?;
+    let mut text = doc.text;
+    for (id, value) in doc.markers.iter().enumerate() {
+        text = text.replace(&format!("\u{e000}{id}\u{e001}"), value);
+    }
+    assert!(
+        text.contains(r"First\newline()Second\newline()Third"),
+        "{text}"
+    );
+    assert_eq!(text.matches(r"\newline()").count(), 2, "{text}");
+    Ok(())
+}
+
+#[test]
+fn beamer_columns_keep_an_explicit_paragraph_before_following_prose() -> Result<()> {
+    let source = r"\documentclass{beamer}
+\begin{document}
+\begin{frame}{Title}
+\begin{columns}
+\begin{column}{0.48\textwidth}Left\end{column}
+\begin{column}{0.48\textwidth}Right\end{column}
+\end{columns}
+Outside
+\end{frame}
+\end{document}";
+    for (suffix, count) in [
+        ("\nOutside", 0),
+        ("\n\nOutside", 1),
+        ("\\par Outside", 1),
+        ("\n\n\\textsf{Outside}", 1),
+        ("\n\n\\small Outside", 1),
+        ("\n\n\\medskip Outside", 0),
+        ("\n\n", 0),
+    ] {
+        let doc = Document::parse(&source.replace("\nOutside", suffix), false)?;
+        assert!(doc.markers.iter().any(|m| m.starts_with(r"\columns")));
+        assert_eq!(
+            doc.markers.iter().filter(|m| *m == r"\new_par()").count(),
+            count,
+            "{suffix:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn ptex_beamer_keeps_explicit_dash_boundaries_on_reimport() -> Result<()> {
     let source = r"\documentclass[dvipdfmx]{beamer}
 \begin{document}
@@ -6147,7 +6208,12 @@ impl Document {
                     next = jsclasses::after_control_word(tail);
                 }
                 "\\" | "newline" | "linebreak"
-                    if !self.slides
+                    if (!self.slides
+                        || (depth == 0
+                            && cmd != "linebreak"
+                            && self.layout.styled_frame()
+                            && self.slide_lists.is_empty()
+                            && self.inside_frame()))
                         && !self.ams_manual
                         && !self.centered
                         && self.lists.is_empty()

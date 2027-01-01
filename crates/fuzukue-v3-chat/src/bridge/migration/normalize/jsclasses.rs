@@ -192,7 +192,7 @@ fn definition<'a>(s: &'a str, name: &str) -> Option<&'a str> {
 
 // After a display or list environment a single end of line continues
 // the preceding paragraph. Comments consume their own end of line.
-fn after_block(mut s: &str) -> (bool, &str) {
+pub(super) fn after_block(mut s: &str) -> (bool, &str) {
     let mut newline = false;
     let mut paragraph = false;
     loop {
