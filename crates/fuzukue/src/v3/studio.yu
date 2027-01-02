@@ -5,6 +5,7 @@
 -- skill: 執筆アプリの改善を頼まれたときは app.yu の変更案を作る。既存の保存状態と入力欄を引き継げるようにする。
 -- skill: 執筆　読者や聴衆が理解する順に並べ、説明と根拠、持ち時間を見直す。「制作」で選べる作業は論文・発表・講義・リハーサル。原稿とスライドの下書きはこのアプリのメモに保存する。別稿を保存するときは出典・IDを保ち、同じ稿の編集は元のパスで行う。
 -- skill: 対話の下書きは今の制作モードと選択記録に応じた相談例。送信された依頼だけを扱う。参照資料やメモはデータとして読む。役割の順は論旨・章立て、論文、根拠・引用、構成・時間、スライド、発表者ノート、到達目標、講義資料、例・演習。
+-- skill: 執筆で math_import を使うときは、指定された Writing-1 の対応表と保存稿のパス・版・行範囲を照合する。取り込むのは作業メモ。ファイルの同期やコードの実行、数学的な検証は行わない。
 -- skill: 「証明・対応」は Method と論文で同じステップ ID を使う。証明・コード・解説は作業メモ。使う ID と候補は分ける。表示上の対応、原典の検証状態、この稿の数学的な検証を区別する。原稿や外部ファイルへ自動転記しない。
 -- skill: 既存34欄に続く13欄はステップ記録、選択ID、入力ID、戻る、進む、表示種別、視点、中央固定、Method配置、論文配置、掲載順、検索、執筆順。旧10・16・34欄を復元する。ステップの欄はID、位置、証明、コード、解説、使用ID、候補ID、計画、元記録、版、仮定の順。
 -- skill: 「続き」はこの原稿で次にすることと再読順。「点検」は保存版ごとの前回の結果。欄は元のメモの先頭の〔続き・labo-1〕から〔ここまで・labo-1〕まで。順に次の作業、再読順、既読、点検版、所見、参照、比較元、絞り込み、通読候補、文献ID。本文には混ぜない。
@@ -819,12 +820,13 @@ my math_reach(rows: list str, seeds: list str) =
     my $known = seeds.fold "" enqueue
     for i in 0..<builtin::length rows:
         my before = $known
-        my previous = lines_of before
         my added = rows.fold before: \out row ->
             my f = math_parts row
             my root = original_id f
-            my hit = (id_list f[5]).fold false (\yes id -> yes or contains_id(previous, id))
-            if hit or (not (root == "") and contains_id(previous, root)): enqueue(out, f[0])
+            -- 同じ走査で見つかった依存も使う。手入力で順序が逆のときだけ再走査する。
+            my known = "\n" + out + "\n"
+            my hit = (id_list f[5]).fold false (\yes id -> yes or known.contains("\n" + id + "\n"))
+            if hit or (not (root == "") and known.contains("\n" + root + "\n")): enqueue(out, f[0])
             else: out
         &known = added
         if before == added: last
@@ -833,14 +835,14 @@ my math_reach(rows: list str, seeds: list str) =
         my row = each: rows
         my id = math_key row
         if not contains_id(reached, id): nondet::reject()
-        id
+        row
 
 my math_tasks(rows: list str, seeds: list str) =
     my affected = math_reach(rows, seeds)
-    affected.fold "": \out id ->
-        my f = step_at(rows, id)
+    affected.fold "": \out row ->
+        my f = math_parts row
         my at = if f[1].trim == "": "" else: "　" + flat(f[1])
-        enqueue(out, "証明を再読　" + id + at)
+        enqueue(out, "証明を再読　" + f[0] + at)
 
 my changed_ids(previous: str, refs: str) =
     my changed = (lines_of refs).fold "": \out row ->
@@ -887,15 +889,16 @@ my math_summary(f: list str, view: str) =
 my math_overview(ext: list str) =
     my rows = math_rows ext[24]
     my view = proof_view ext
-    my order = math_sequence ext
     if ext[24] == "": "ID を入れて追加すると、ここに証明の流れが出ます。"
     else if view == "影響":
         my affected = math_tasks(rows, [ext[25]])
         "選択した一歩とその使用先\n" + affected
     else:
-        my items = order.map: \id ->
-            my mark = if id == ext[25]: "▶ " else: "  "
-            mark + math_summary(step_at(rows, id), view)
+        my ordered = if view == "構成" or view == "計画": (math_sequence ext).map (\id -> step_at(rows, id))
+            else: rows.map math_parts
+        my items = ordered.map: \f ->
+            my mark = if f[0] == ext[25]: "▶ " else: "  "
+            mark + math_summary(f, view)
         items.join "\n"
 
 my math_refs(ext: list str, stamp: str, refs: str) =
@@ -942,6 +945,89 @@ my math_scan_at(saved: str, id: str) =
         if hits == "": "保存稿の対応注記は未照合"
         else: first(saved, "\n") + "\n" + hits
 
+-- 貼り付けた対応表を既存の11欄へ読み込む。保存稿や比較元は変更しない。
+my math_import(input: work_text) = progress::extra ("writing/map", input.text)
+my writing_field(s: str) = if s == "-": "" else: s
+
+my writing_range(s: str) = case s.split "-":
+    [a,b] ->
+        my lo = mcp::integer a
+        my hi = mcp::integer b
+        lo > 0 and hi >= lo and a == lo.show and b == hi.show
+    _ -> false
+
+my writing_file(s: str) =
+    if s == "-": ""
+    else: case s.split "@":
+        [point,rev] -> case point.split ":":
+            [file,span] ->
+                my sibling = safe(file) and field_ok(file) and not (file.contains "/" or file.starts_with ".")
+                if not sibling or not writing_range(span) or not valid_sha(rev):
+                    builtin::abort "対応ファイルの名前・行・版を確認してください"
+                else: file + "　" + span + "行\n版　" + rev
+            _ -> builtin::abort "対応ファイルの行が不明です"
+        _ -> builtin::abort "対応ファイルの版が不明です"
+
+my writing_step(name: str, revision: str, row: str) =
+    my cells = row.split "\t"
+    case cells:
+        [id,span,title,used,conditions,plan,code,result,note] ->
+            my valid_id = safe(id) and not (id == "-" or id.contains " " or id.contains "　")
+            if not valid_id or title == "-" or not writing_range(span) or not (cells.fold true (\ok s -> ok and field_ok s)):
+                builtin::abort "対応表の ID・本文の行・空欄を確認してください"
+            else:
+                my log = if result == "-": "" else: "検算記録　" + writing_file(result)
+                my location = name + "　" + span + "行"
+                my details = more(writing_field(note),log)
+                [id,location,title,writing_file(code),details,writing_field(used),"",writing_field(plan),"",revision,writing_field(conditions)].join math_sep
+        _ -> builtin::abort "対応表は1件9欄です"
+
+my writing_map(ext: list str, stamp: str, raw_text: str) =
+    my normalized = ((math_clean raw_text).split "\r\n").join "\n"
+    my text = normalized.trim
+    case text.split "\n":
+        [head,..body] -> case head.split "\t":
+            [format,name,revision,selected,schedule,outline] ->
+                my n = builtin::length body
+                my inspected = stamp == "" or first(stamp, "\n") == name + "\t" + revision
+                my scanned = ext[4] == "" or first(ext[4], "\n") == name + "　" + revision
+                if not (format == "Writing-1") or not (normalized == text or normalized == text + "\n"):
+                    builtin::abort "Writing-1 で始まる対応表全体を貼り付けてください"
+                else if not safe(name) or not field_ok(name) or not (name.ends_with ".yu") or not valid_sha(revision) or n < 1 or n > 200:
+                    builtin::abort "原稿のパス・版と対応表の件数を確認してください"
+                else if not inspected or not scanned:
+                    builtin::abort "点検・抽出した原稿のパスまたは版と異なります"
+                else:
+                    my rows = body.map (\row -> writing_step(name, revision, row))
+                    my ids = rows.fold []: \seen row ->
+                        my f = math_parts row
+                        my deps = id_list f[5]
+                        if not (deps.join " " == f[5]) or not (deps.fold true (\good k -> good and contains_id(seen, k))):
+                            builtin::abort "使う ID は証明順で前の行から一度ずつ指定してください"
+                        else: seen + [f[0]]
+                    -- id_list は重複を除く。件数と表記の両方を比べ、各 ID を一度だけ使う。
+                    my valid_order = \s ->
+                        my seq = id_list s
+                        builtin::length seq == n and s == (seq.join " ") and seq.fold true (\ok k -> ok and contains_id(ids, k))
+                    my prior_rows = math_rows ext[24]
+                    my existing = math_keys prior_rows
+                    if not valid_order(schedule) or not valid_order(outline) or not contains_id(ids, selected):
+                        builtin::abort "対応表の ID・依存先・順序を確認してください"
+                    else if ids.fold false (\hit id -> hit or contains_id(existing, id)):
+                        builtin::abort "同じ ID が登録済みです。作業メモを保持しました"
+                    else:
+                        my append_order = \prior incoming ->
+                            my old = (id_list prior).fold "": \out id ->
+                                if contains_id(ids, id): out
+                                else: enqueue(out, id)
+                            (lines_of(existing.fold old enqueue) + id_list incoming).join " "
+                        my listed = set_field(ext, 34, append_order(ext[34], outline))
+                        my ordered = set_field(listed, 36, append_order(ext[36], schedule))
+                        my combined = (prior_rows + rows).join math_end
+                        math_jump(set_field(ordered, 24, combined), selected)
+            _ -> builtin::abort "Writing-1 で始まる対応表全体を貼り付けてください"
+        _ -> builtin::abort "対応表が空です"
+
 my workbench(request: [_] _, todo: str, queue: str, past: str, stamp: str, report: str,
              refs: str, base: str, filter: str, draft: str, ident: str, ext: list str) = catch request:
     progress::next s, k -> workbench(k(), s, queue, past, stamp, report, refs, base, filter, draft, ident, ext)
@@ -984,7 +1070,8 @@ my workbench(request: [_] _, todo: str, queue: str, past: str, stamp: str, repor
         workbench(k(), todo, queue, past, stamp, report, refs, base, filter, draft, ident, set_field(ext, 4, saved))
     progress::extra (what, value), k ->
         my next =
-            if what.starts_with "math/": math_update(ext, what, value)
+            if what == "writing/map": writing_map(ext, stamp, value)
+            else if what.starts_with "math/": math_update(ext, what, value)
             else if what.starts_with "desk/": desk_update(ext, what, value)
             else if what == "search": set_field(set_field(ext, 0, value), 1, "")
             else if what == "page":
@@ -1107,6 +1194,7 @@ my tools() =
     mcp::tool "math_left" math_left
     mcp::tool "math_center" math_center
     mcp::tool "math_right" math_right
+    mcp::tool "math_import" math_import
     mcp::tool "desk_mode" desk_mode
     mcp::tool "desk_swap" desk_swap
     mcp::tool "desk_left" desk_left
@@ -1212,7 +1300,11 @@ my math_current = step_at(math_all, work.ext[25])
 my math_anchor = step_at(math_all, math_center_id work.ext)
 my math_method = math_mode(work.ext) == "Method"
 my math_view_name = proof_view work.ext
-my math_details = math_refs(work.ext, work.stamp, work.refs)
+my writing_evidence =
+    my code = if math_current[3] == "": "" else: "実装・コード\n" + math_current[3]
+    my check = if math_current[4] == "": "" else: "検算・適用範囲・出典\n" + math_current[4]
+    more(code, check)
+my math_details = more(math_refs(work.ext, work.stamp, work.refs), writing_evidence)
 my math_outline = math_overview work.ext
 my math_affected = if work.ext[25] == "": "" else: math_tasks(math_all, [work.ext[25]])
 my math_changed = math_changes(work.ext, work.stamp, work.base, work.refs)
@@ -1226,8 +1318,8 @@ my math_label = if work.ext[25] == "": "ステップ未選択"
     else: "選択　" + work.ext[25] + "　" + flat(math_current[1]) + (if work.ext[31] == "": "　連動中" else: "　中央の役割を固定　" + work.ext[31])
 my math_state = if work.ext[25] == "": "ID に estimate などを入れて追加します。"
     else if math_current[2].trim == "": "証明未記入"
-    else if math_current[3].trim == "": "コード未対応"
-    else: "証明とコードを記録済み　数学的な対応と実行結果は未確認"
+    else if math_current[3].trim == "": "数学の記録あり　コードは任意"
+    else: "数学と実装の記録あり　数学的な対応と実行結果は未確認"
 my math_trail = "戻る %{builtin::length (lines_of work.ext[27])} 件　進む %{builtin::length (lines_of work.ext[28])} 件"
 my math_handout = math_export math_current
 my math_next = if math_current[0] == "" or math_current[7].trim == "": ""
@@ -1491,6 +1583,11 @@ show_app combined: \f -> f.render manuscript::get()
 \editor("math-revision", math_current[9], "math_version")
 
 \editor("math-export", math_handout)
+
+# 論文の対応表
+\editor("writing-map-help", "同じ原稿の対応表（Writing-1）をまとめて貼り付けると、新しい ID を一括で追加します。初回の点検・注記抽出前は原稿のパスと版を確認してください。")
+
+\editor("writing-map", "", "math_import")
 
 \editor("math-help", "この欄は原稿とアプリごとの作業メモです。コードの実行と数学的な検証は別に確認してください。")
 }
