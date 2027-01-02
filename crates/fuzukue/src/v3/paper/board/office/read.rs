@@ -188,6 +188,43 @@ fn placeholder_rects(root: N<'_>, scale: f64) -> HashMap<i32, BoxPt> {
         .collect()
 }
 
+// A slide inherits a placeholder by index from its layout. Layouts can
+// inherit their coordinates in turn from the master by placeholder type.
+fn inherited_rects(files: &Parts, layout_name: &str, scale: f64) -> Option<HashMap<i32, BoxPt>> {
+    let layout = xml(files, layout_name).ok()?;
+    let mut positions = placeholder_rects(layout.root(), scale);
+    let parents = rels(files, layout_name).unwrap_or_default();
+    if let Some(master) = parents
+        .values()
+        .find(|v| v.starts_with("ppt/slideMasters/"))
+        .and_then(|name| xml(files, name).ok())
+    {
+        let mut by_type = HashMap::new();
+        for sp in master.descendants().filter(|v| v.has_tag_name("sp")) {
+            if let (Some(ph), Some(rect)) = (el(sp, "ph"), geometry(sp, scale)) {
+                by_type
+                    .entry(ph.attribute("type").unwrap_or("obj"))
+                    .or_insert(rect);
+            }
+        }
+        for ph in layout.descendants().filter(|v| v.has_tag_name("ph")) {
+            let kind = match ph.attribute("type").unwrap_or("obj") {
+                "ctrTitle" => "title",
+                "obj" | "subTitle" | "pic" | "chart" | "tbl" | "media" | "clipArt" | "dgm" => {
+                    "body"
+                }
+                t => t,
+            };
+            if let Some(rect) = by_type.get(kind) {
+                positions
+                    .entry(num(ph, "idx").unwrap_or(0))
+                    .or_insert(*rect);
+            }
+        }
+    }
+    Some(positions)
+}
+
 fn panel(r: BoxPt, b: &str) -> String {
     format!(
         "\\place(x={}, y={}, width={}, height={}, wrap=false){{{b}}}\n\n",
@@ -282,8 +319,7 @@ pub fn import_file(path: &Path, parent: &Path) -> Result<String> {
         let placeholders = links
             .values()
             .find(|v| v.starts_with("ppt/slideLayouts/"))
-            .and_then(|name| xml(&files, name).ok())
-            .map(|layout| placeholder_rects(layout.root(), scale))
+            .and_then(|name| inherited_rects(&files, name, scale))
             .unwrap_or_default();
         let mut body = format!("\\anchor(\"page-{}\")\n\n", i + 1);
         let mut title = String::new();
@@ -500,4 +536,16 @@ mod tests {
             "＼include［abc］｛xyz｝＄／／"
         );
     }
+}
+
+#[test]
+fn body_inherits_master_when_layout_has_no_coordinates() {
+    let mut parts = Parts::new();
+    parts.insert("ppt/slideLayouts/layout.xml".into(),br#"<layout><sp><ph idx="5"/></sp><sp><ph idx="7"/><xfrm><off x="0" y="0"/><ext cx="254000" cy="254000"/></xfrm></sp></layout>"#.to_vec());
+    parts.insert("ppt/slideLayouts/_rels/layout.xml.rels".into(),br#"<Relationships><Relationship Id="rId1" Target="../slideMasters/master.xml"/></Relationships>"#.to_vec());
+    parts.insert("ppt/slideMasters/master.xml".into(),br#"<master><sp><ph type="body" idx="1"/><xfrm><off x="254000" y="508000"/><ext cx="7620000" cy="1270000"/></xfrm></sp></master>"#.to_vec());
+    let slots = inherited_rects(&parts, "ppt/slideLayouts/layout.xml", 1.).unwrap();
+    let r = slots[&5];
+    assert_eq!((r.x, r.y, r.w, r.h), (20, 40, 600, 100));
+    assert_eq!(slots[&7].w, 20);
 }

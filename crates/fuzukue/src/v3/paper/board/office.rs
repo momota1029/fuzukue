@@ -637,7 +637,7 @@ impl Deck {
                 &format!("ppt/slides/slide{n}.xml"),
                 "presentationml.slide",
                 format!(
-                    "<p:sld {NS}><p:cSld>{TREE}{}</p:spTree></p:cSld>{OVERRIDE}{effect}</p:sld>",
+                    "<p:sld {NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>{TREE}{}</p:spTree></p:cSld>{OVERRIDE}{effect}</p:sld>",
                     p.parts
                 ),
             )?;
