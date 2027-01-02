@@ -1436,6 +1436,29 @@ Compare $a^{\frac{1}{2}}$ with the following expression.
     }
 
     #[test]
+    fn scripted_delimiters_and_ams_letters_stay_editable_in_preview() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{amsmath,amssymb}
+\begin{document}
+\[
+x^{\Big| t\Big|} + y_{\Bigl\|t\Bigr\|} + z^{\biggl(t\biggr)} = Q.
+\]
+\[
+\sqrt{r_{\mathbb K}n/2}+\mathfrak{g}=B.
+\]
+\end{document}",
+            &[
+                "Big(bar)",
+                "Big(norm)",
+                "bigg(paren.l)",
+                "sqrt(r_(bb(K))n slash 2)",
+                "frak(g)",
+            ],
+        )
+    }
+
+    #[test]
     fn standalone_inline_math_stays_in_its_paragraph_next_to_a_display() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
