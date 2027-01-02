@@ -5394,6 +5394,27 @@ x=y
     }
 
     #[test]
+    fn a_named_math_link_and_mixed_running_head_survive_document_verification() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,amsthm,fancyhdr,hyperref}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small 重み$\ell^1$積}
+\fancyhead[R]{\small 比較}
+\newtheorem{lemma}{補題}
+\begin{document}
+\[A\xrightarrow{\text{\autoref{lem:split}による}} B\]
+\begin{lemma}\label{lem:split}分割できる。\end{lemma}
+\end{document}",
+            &[
+                "left_head=running_title('[重み$ ℓ^1 $積])",
+                r#"right_head="比較""#,
+                r#"\autoref("lem_split")"#,
+            ],
+        )
+    }
+
+    #[test]
     fn custom_links_to_statements_and_equations_reuse_the_assigned_names() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

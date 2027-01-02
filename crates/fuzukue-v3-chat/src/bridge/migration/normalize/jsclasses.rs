@@ -533,7 +533,7 @@ fn text(s: &str) -> Option<String> {
     running_text(s).map(|(s, _)| s)
 }
 
-fn running_text(mut s: &str) -> Option<(String, bool)> {
+fn running_style(mut s: &str) -> Option<(&str, bool)> {
     let mut normal = true;
     while let Some((cmd, tail)) = super::command(s.trim_start()) {
         s = match cmd {
@@ -547,6 +547,11 @@ fn running_text(mut s: &str) -> Option<(String, bool)> {
             _ => break,
         };
     }
+    Some((s.trim(), normal))
+}
+
+fn running_text(s: &str) -> Option<(String, bool)> {
+    let (mut s, normal) = running_style(s)?;
     let mut out = String::new();
     while !s.is_empty() {
         if let Some(tail) = s.strip_prefix(r"$\ell^1$") {
@@ -577,6 +582,66 @@ fn running_text(mut s: &str) -> Option<(String, bool)> {
         }
     }
     Some((literal(&out)?, normal))
+}
+
+// Use the same math reader as the body, in a single bounded request for
+// this head. Only its converted inline ranges enter the quoted phrase.
+fn mixed_head(s: &str) -> Option<(String, bool)> {
+    let (s, normal) = running_style(s)?;
+    if s.len() > 512 || !(s.contains('$') || s.contains(r"\(")) {
+        return None;
+    }
+    let mut text = String::new();
+    let mut input = String::from("\\documentclass{article}\n\\begin{document}\n");
+    let mut ranges = Vec::new();
+    let mut tail = s;
+    while !tail.is_empty() {
+        if let Some(("$" | r"\(", body, _, rest)) = super::math(tail) {
+            if body.trim().is_empty() || body.contains(['$', '%', '\n', '\r']) {
+                return None;
+            }
+            input.push_str(" x ");
+            let start = input.len();
+            write!(input, "${body}$").ok()?;
+            ranges.push((start, input.len()));
+            text.push('\u{fffc}');
+            tail = rest;
+        } else {
+            let ch = tail.chars().next()?;
+            if matches!(
+                ch,
+                '[' | ']' | '*' | '_' | '\u{fffc}' | '\u{2028}' | '\u{2029}' | '`'
+            ) {
+                return None;
+            }
+            text.push(ch);
+            tail = &tail[ch.len_utf8()..];
+        }
+    }
+    let mut chunks = plain(&text)?.split('\u{fffc}');
+    let mut out = chunks.next()?.to_owned();
+    input.push_str("\n\\end{document}");
+    let reply = super::super::convert(&input, "head.tex", None, Some("head.yu".into())).ok()?;
+    let yu = reply["source"].as_str()?;
+    let formulas = reply["map"]["math"]["formulas"].as_array()?;
+    if ranges.is_empty() || formulas.len() != ranges.len() {
+        return None;
+    }
+    for ((start, end), entry) in ranges.into_iter().zip(formulas) {
+        if entry["start"] != start
+            || entry["end"] != end
+            || entry["kind"] != "inline"
+            || !entry["reason"].is_null()
+            || !entry["uses"].as_array()?.is_empty()
+        {
+            return None;
+        }
+        let math =
+            yu.get(entry["yu_start"].as_u64()? as usize..entry["yu_end"].as_u64()? as usize)?;
+        out.push_str(math);
+        out.push_str(chunks.next()?);
+    }
+    Some((format!("running_title('[{out}])"), normal))
 }
 
 // A setting inside an unused macro or a local group does not apply to
@@ -747,8 +812,11 @@ fn furniture(args: &mut Vec<String>, s: &str, custom: bool, units: &Units) {
             break;
         }
         if let Some((content, _)) = s.rsplit_once(token).and_then(|(_, t)| group(t)) {
-            if let Some((encoded, normal)) = running_text(content) {
-                args.push(format!(r#"{key}="{encoded}""#));
+            let phrase = (key != "left_foot").then(|| mixed_head(content)).flatten();
+            if let Some((encoded, normal)) = phrase.or_else(|| {
+                running_text(content).map(|(label, size)| (format!(r#""{label}""#), size))
+            }) {
+                args.push(format!("{key}={encoded}"));
                 if key != "left_foot" {
                     heads.push((key, normal));
                 }
@@ -2375,6 +2443,31 @@ fn empty_pagestyle_suppresses_the_running_folio() {
     assert!(!empty_pages(r"\newcommand{\cover}{\pagestyle{empty}}"));
     assert!(!empty_pages(r"\pagestyle{empty}\pagestyle{plain}"));
     assert!(empty_pages(r"\pagestyle {empty}{\pagestyle{plain}}"));
+}
+
+#[test]
+fn mixed_running_heads_do_not_turn_plain_text_into_source() {
+    for unsafe_head in [
+        r"[$x$]",
+        r"\input{other}$x$",
+        r"$x$] \other[",
+        r"$$a$$",
+        r"trailing $",
+    ] {
+        assert!(mixed_head(unsafe_head).is_none(), "{unsafe_head}");
+    }
+    assert_eq!(running_text("ℓ¹"), Some(("ℓ¹".into(), true)));
+    assert_eq!(
+        running_text(r"\small Plain text"),
+        Some(("Plain\u{a0}text".into(), false))
+    );
+    if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_some() {
+        assert_eq!(
+            mixed_head(r"\small\textcolor{muted}{\gtfamily 重み$\ell^1$積と\(x_2\)}"),
+            Some(("running_title('[重み$ ℓ^1 $積と$ x_2 $])".into(), false))
+        );
+        assert!(mixed_head(r"未定義$\missing{}$").is_none());
+    }
 }
 
 #[test]
