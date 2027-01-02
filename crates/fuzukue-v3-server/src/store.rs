@@ -1,5 +1,6 @@
 mod drafts;
 mod inputs;
+mod retention;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{
@@ -73,8 +74,22 @@ impl Document {
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Conversation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<fuzukue_v3_chat::FastMode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast_once: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<fuzukue_v3::routing::Routing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_once: Option<fuzukue_v3::routing::Routing>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub markers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub feedback_start: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<fuzukue_v3::InboxItem>,
+    #[serde(default)]
+    pub inbox_default: fuzukue_v3::Retention,
     pub turns: Vec<Turn>,
     #[serde(skip)]
     index: std::sync::OnceLock<ChatIndex>,
@@ -95,7 +110,7 @@ impl Conversation {
     }
     fn index(&self) -> Result<&ChatIndex> {
         if self.index.get().is_none() {
-            let bytes = serde_json::to_vec(&(&self.turns, &self.inbox))?;
+            let bytes = serde_json::to_vec(&(&self.turns, &self.inbox, self.inbox_default))?;
             let earlier = if bytes.len() > CHAT_PAGE {
                 self.turns.len().saturating_sub(1)
             } else {
@@ -149,9 +164,12 @@ pub struct Store {
     pub(super) summaries: HashMap<String, super::office::Summary>,
     pub(super) command_roots: HashMap<String, super::office::Claim>,
     cache: HashMap<String, Document>,
+    inbox_next: HashMap<String, u64>,
     pub drafts: HashMap<(String, String, String), String>,
     threads: Vec<Thread>,
     models: fuzukue_v3::Models,
+    pub routing: fuzukue_v3::routing::Routing,
+    fast_mode: Option<fuzukue_v3::FastMode>,
     _lock: File,
 }
 pub(crate) fn legal(name: &str) -> bool {
@@ -229,6 +247,24 @@ fn basic(models: &fuzukue_v3::Models) -> fuzukue_v3::Models {
     basic
 }
 
+// Keep the basic model list and the model objects on the wire compatible.
+// The mode participates in the revision and the same atomic tuning write.
+#[derive(Serialize, Deserialize)]
+struct Tuning {
+    #[serde(flatten)]
+    models: fuzukue_v3::Models,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fast_mode: Option<fuzukue_v3::FastMode>,
+}
+
+fn policy_file(
+    home: &Path,
+    models: &fuzukue_v3::Models,
+    mode: Option<fuzukue_v3::FastMode>,
+) -> Result<PathBuf> {
+    Ok(home.join(format!("ai-routing-{}.json", key(&(models, mode))?)))
+}
+
 fn tuning(home: &Path, basic: &fuzukue_v3::Models) -> Result<PathBuf> {
     Ok(home.join(format!("reasoning-{}.json", key(basic)?)))
 }
@@ -249,10 +285,27 @@ impl Store {
                     room.inbox.push(item.clone());
                 }
             }
+            super::inbox::limits(room)?;
             super::inbox::persist(&self.home, room, uploads)?;
         }
         Ok(())
     }
+    pub fn fast_mode(&self) -> fuzukue_v3::FastMode {
+        // Preserve existing explicit Fast checkboxes, including servers
+        // which opted into automatic switching before the UI was available.
+        self.fast_mode.unwrap_or_else(|| {
+            if self.home.join("fast-auto").is_file() {
+                fuzukue_v3::FastMode::Auto
+            } else {
+                fuzukue_v3::FastMode::On
+            }
+        })
+    }
+
+    fn model_revision(&self) -> Result<String> {
+        key(&(&self.models, self.fast_mode(), &self.routing))
+    }
+
     pub fn models(&self, legacy: bool) -> Result<Reply> {
         let models = if legacy {
             basic(&self.models)
@@ -260,7 +313,9 @@ impl Store {
             self.models.clone()
         };
         Ok(Reply::Models {
-            revision: key(&self.models)?,
+            routing: (!legacy).then(|| self.routing.clone()),
+            revision: self.model_revision()?,
+            fast_mode: (!legacy).then(|| self.fast_mode()),
             models,
         })
     }
@@ -269,8 +324,10 @@ impl Store {
         base: &str,
         models: fuzukue_v3::Models,
         legacy: bool,
+        fast_mode: Option<fuzukue_v3::FastMode>,
+        routing: Option<fuzukue_v3::routing::Routing>,
     ) -> Result<Reply> {
-        if key(&self.models)? != base {
+        if self.model_revision()? != base {
             return Ok(Reply::Conflict);
         }
         models.validate_codex()?;
@@ -282,11 +339,28 @@ impl Store {
                 "推論の強さと Fast を扱えるクライアントで変更してください"
             );
         }
+        // Older clients omit the field. Saving their settings must not
+        // silently turn a server-wide speed limit back off.
+        let fast_mode = fast_mode.or(self.fast_mode);
         let extra = tuning(&self.home, &next)?;
+        // A versioned sidecar keeps the old server and its model IDs usable on rollback.
+        let prefs = routing.unwrap_or_else(|| self.routing.clone());
+        ensure!(
+            prefs.effort.is_empty() || fuzukue_v3::routing::effort(&prefs.effort),
+            "推論の強さが不正です"
+        );
+        let policy_path = policy_file(&self.home, &models, fast_mode)?;
+        if prefs != self.routing || models != self.models || fast_mode != self.fast_mode {
+            replace(&policy_path, &serde_json::to_vec_pretty(&prefs)?)?;
+        }
         // Stage the tuning first. Switching the basic file commits both.
         // A tuning-only edit needs just one atomic replacement or removal.
-        if next != models {
-            replace(&extra, &serde_json::to_vec_pretty(&models)?)?;
+        if next != models || fast_mode.is_some() {
+            let tuned = Tuning {
+                models: models.clone(),
+                fast_mode,
+            };
+            replace(&extra, &serde_json::to_vec_pretty(&tuned)?)?;
         } else if extra.try_exists()? {
             fs::remove_file(&extra)?;
         }
@@ -295,11 +369,13 @@ impl Store {
                 &self.home.join("models.json"),
                 &serde_json::to_vec_pretty(&next)?,
             )?;
-            if self.models != previous {
+            if self.models != previous || self.fast_mode.is_some() {
                 let _ = fs::remove_file(tuning(&self.home, &previous)?);
             }
         }
+        self.routing = prefs;
         self.models = models;
+        self.fast_mode = fast_mode;
         self.models(legacy)
     }
     pub fn configured(
@@ -365,6 +441,7 @@ impl Store {
             // The original standalone conversation keeps its history and proposals.
             vec![Thread {
                 running: false,
+                completed_at: 0,
                 key: DIALOGUE.to_owned(),
                 archived: false,
                 closed_at: 0,
@@ -389,24 +466,36 @@ impl Store {
         };
         models.validate()?;
         let extra = tuning(&home, &models)?;
-        let models = if extra.try_exists()? {
-            let tuned: fuzukue_v3::Models = serde_json::from_slice(&fs::read(extra)?)?;
+        let (models, fast_mode) = if extra.try_exists()? {
+            let Tuning {
+                models: tuned,
+                fast_mode,
+            } = serde_json::from_slice(&fs::read(extra)?)?;
             tuned.validate()?;
             ensure!(
                 basic(&tuned) == models,
                 "Reasoning settings do not match model preferences"
             );
-            tuned
+            (tuned, fast_mode)
         } else {
-            models
+            (models, None)
+        };
+        let policy_path = policy_file(&home, &models, fast_mode)?;
+        let routing = if policy_path.try_exists()? {
+            serde_json::from_slice(&fs::read(policy_path)?)?
+        } else {
+            fuzukue_v3::routing::Routing::default()
         };
         Ok(Self {
+            routing,
+            fast_mode,
             folders: crate::folders::Folders::new(&root, &home),
             models,
             threads,
             root,
             home,
             cache: HashMap::new(),
+            inbox_next: HashMap::new(),
             summaries: HashMap::new(),
             command_roots: HashMap::new(),
             guides: Default::default(),
@@ -414,6 +503,12 @@ impl Store {
             _lock: lock,
         })
     }
+    // The runner is removed before the final save or Git merge. Keep the
+    // indicator on until the authoritative transcript leaves its active phase.
+    pub fn thread_active(&self, file: &str) -> bool {
+        self.cache.get(file).is_some_and(Document::active)
+    }
+
     pub fn threads(&self) -> Vec<Thread> {
         self.threads.clone()
     }
@@ -581,6 +676,7 @@ impl Store {
         self.publish_thread(Thread {
             key,
             running: false,
+            completed_at: 0,
             archived: false,
             closed_at: 0,
             archive_at: 0,
@@ -829,6 +925,7 @@ impl Store {
         for room in doc.rooms_mut() {
             room.index.take();
         }
+        self.watch_inbox(file, &doc)?;
         replace(&self.path(file), &serde_json::to_vec(&doc)?)?;
         self.summaries.remove(file);
         // The transcript is authoritative. Retry a failed title update on the
@@ -856,6 +953,29 @@ impl Store {
                 }
             }
         }
+        // A rename, proposal decision or attachment update is not a new
+        // completion. Local commands may append an already settled turn.
+        if is_dialogue(file)
+            && !doc.active()
+            && self.cache.get(file).is_some_and(|old| {
+                old.active() || doc.previous.turns.len() > old.previous.turns.len()
+            })
+        {
+            if let Ok(thread) = self.thread(file) {
+                let mut thread = thread.clone();
+                let last = self
+                    .threads
+                    .iter()
+                    .map(|t| t.completed_at)
+                    .max()
+                    .unwrap_or(0);
+                thread.completed_at = now_ms().max(last.saturating_add(1));
+                if let Err(error) = self.publish_thread(thread) {
+                    // Never report a failed message after it was already saved.
+                    eprintln!("thread completion time: {error}");
+                }
+            }
+        }
         self.cache.insert(file.to_owned(), doc);
         Ok(())
     }
@@ -869,7 +989,8 @@ impl Store {
             let inputs = self.inputs(file, &source, &revision)?;
             (source, inputs, revision)
         };
-        self.cached(file)?;
+        let now = now_ms();
+        self.age_inbox(file, now)?;
         let document = &self.cache[file];
         let empty = Vec::new();
         let app = document.apps.get(app_id).unwrap_or(&empty);
@@ -918,7 +1039,22 @@ impl Store {
             earlier: if changed { index.earlier } else { 0 },
             source: (known.source != k.source).then_some(text),
             inputs: (known.inputs != k.inputs).then_some(inputs),
-            inbox: changed.then(|| doc.inbox.clone()),
+            inbox: changed.then(|| {
+                doc.inbox
+                    .iter()
+                    .filter(|i| i.visible_at(now))
+                    .cloned()
+                    .collect()
+            }),
+            inbox_settings: changed.then(|| fuzukue_v3::InboxSettings {
+                default: doc.inbox_default,
+                trash: doc
+                    .inbox
+                    .iter()
+                    .filter(|i| i.trashed_ms.is_some())
+                    .cloned()
+                    .collect(),
+            }),
             chat,
             app: (known.app != k.app).then(|| app.clone()),
             known,
@@ -1086,6 +1222,46 @@ impl Store {
         }
         Ok(images)
     }
+}
+
+#[test]
+fn completion_order_survives_retries_and_unrelated_updates() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("history");
+    let mut store = Store::open(root.path(), &home)?;
+    let Reply::Thread { thread } = store.create_thread(false, false)? else {
+        unreachable!()
+    };
+    let mut last = 0;
+    for (i, key) in [DIALOGUE, thread.key.as_str(), DIALOGUE]
+        .into_iter()
+        .enumerate()
+    {
+        let mut doc = store.doc(key)?;
+        doc.previous.turns.push(Turn {
+            id: i.to_string(),
+            message: "test".into(),
+            phase: Phase::Planning,
+            ..Default::default()
+        });
+        store.commit(key, doc.clone())?;
+        assert!(store.thread_active(key));
+        doc.previous.turns.last_mut().unwrap().phase =
+            if i == 1 { Phase::Failed } else { Phase::Done };
+        store.commit(key, doc.clone())?;
+        assert!(!store.thread_active(key));
+        let completed = store.thread(key)?.completed_at;
+        assert!(completed > last);
+        last = completed;
+        store.commit(key, doc)?;
+        assert_eq!(store.thread(key)?.completed_at, completed);
+    }
+    store.rename_thread(DIALOGUE.into(), "test", "renamed")?;
+    drop(store);
+    let store = Store::open(root.path(), &home)?;
+    assert_eq!(store.thread(DIALOGUE)?.completed_at, last);
+    assert!(!store.thread_active(DIALOGUE));
+    Ok(())
 }
 
 #[test]

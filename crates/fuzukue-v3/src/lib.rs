@@ -9,7 +9,10 @@ pub mod migration;
 pub mod office;
 pub mod replica;
 pub mod router;
+pub mod routing;
 pub mod skills;
+mod speed;
+pub use speed::FastMode;
 pub mod wire;
 pub mod yumark_images;
 use serde::{Deserialize, Serialize};
@@ -62,6 +65,9 @@ pub fn is_dialogue(key: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Thread {
+    /// Unix milliseconds of the last settled request, independent of archiving.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub completed_at: u64,
     /// Derived from live requests when listing threads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
@@ -116,6 +122,14 @@ pub struct ModelRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelOption {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ultrafast: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modalities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<String>,
     pub model: String,
     pub label: String,
     pub efforts: Vec<String>,
@@ -157,6 +171,10 @@ pub struct AgentRun {
     pub candidates: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reviewer: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviewer_effort: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reviewer_fast: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub verify: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -202,6 +220,7 @@ impl AgentRun {
         );
         for (model, effort, fast) in [
             (&self.model, &self.effort, self.fast),
+            (&self.reviewer, &self.reviewer_effort, self.reviewer_fast),
             (&self.front, &self.front_effort, self.front_fast),
         ] {
             Models {
@@ -286,10 +305,8 @@ impl Models {
         fn valid_effort(model: &str, effort: &str) -> bool {
             effort.is_empty()
                 || (!model.is_empty()
-                    && matches!(
-                        effort,
-                        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-                    ))
+                    && (routing::effort(effort)
+                        && (!AgentRun::external(model) || routing::LEVELS.contains(&effort))))
         }
         ensure!(
             valid_effort(&self.default, &self.effort)
@@ -531,6 +548,10 @@ pub enum Request {
     ModelCatalog,
     ModelPreferences,
     SetModelPreferences {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing: Option<routing::Routing>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast_mode: Option<FastMode>,
         base: String,
         models: Models,
     },
@@ -741,6 +762,13 @@ pub enum Request {
         base: String,
         state: Vec<String>,
     },
+    ManageInbox {
+        file: String,
+        app_id: String,
+        base: String,
+        names: Vec<String>,
+        action: InboxAction,
+    },
     ReadInbox {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         app_id: String,
@@ -893,7 +921,11 @@ pub enum Reply {
         options: Vec<ModelOption>,
     },
     Models {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing: Option<routing::Routing>,
         revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast_mode: Option<FastMode>,
         models: Models,
     },
     WorkspacePage {
@@ -1028,6 +1060,9 @@ pub struct Snapshot {
     pub previous: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<Vec<InboxItem>>,
+    /// Present only on servers that enforce retention. Never mix trash into inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_settings: Option<InboxSettings>,
     pub known: Known,
     pub source: Option<String>,
     pub app: Option<Vec<String>>,
@@ -1094,6 +1129,11 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<routing::Trace>,
+    /// The effective policy for this turn. "fast" is the latest requested tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<FastMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_workers: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1275,6 +1315,39 @@ pub const UPLOAD_COUNT: usize = 8;
 pub struct Upload {
     pub name: String,
     pub data: String,
+    // None inherits this conversation's setting. Older servers reject overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
+}
+
+pub const INBOX_MINUTES: &[u32] = &[10, 15, 30, 60, 180, 360, 720, 1440, 4320, 10080, 43200];
+pub const TRASH_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Retention {
+    #[default]
+    Normal,
+    Pinned,
+    Minutes(u32),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxAction {
+    Set(Retention),
+    Default(Retention),
+    Trash,
+    /// Permanently remove selected live entries. Purge only accepts trashed entries.
+    DeleteNow,
+    Restore,
+    Purge,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InboxSettings {
+    pub default: Retention,
+    pub trash: Vec<InboxItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1283,6 +1356,21 @@ pub struct InboxItem {
     pub sha256: String,
     pub bytes: usize,
     pub mime: String,
+    /// Zero means an upload from before retention support. Never guess its date.
+    #[serde(default)]
+    pub added_ms: u64,
+    #[serde(default)]
+    pub retention: Retention,
+    #[serde(default)]
+    pub expires_ms: Option<u64>,
+    #[serde(default)]
+    pub trashed_ms: Option<u64>,
+}
+
+impl InboxItem {
+    pub fn visible_at(&self, now: u64) -> bool {
+        self.trashed_ms.is_none() && self.expires_ms.is_none_or(|t| now < t)
+    }
 }
 
 /// Available to the desktop launcher or on explicitly managed mTLS servers.

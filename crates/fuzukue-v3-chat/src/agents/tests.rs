@@ -484,3 +484,101 @@ fn assistance_stays_within_the_approved_isolated_role() -> Result<()> {
     assert!(backup_for(&codex, &run).is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn automatic_astra_takes_over_replays_and_reviews_a_sol_patch() -> Result<()> {
+    // The fixture runs an actual local test program against scratch Git copies.
+    let cli=CLI.replace("if args[0] == \"sandbox\":",r#"
+if args[0]=="app-server":
+    for line in sys.stdin:
+        req=json.loads(line)
+        if "id" not in req: continue
+        rows=[dict(model="gpt-8-"+family,supportedReasoningEfforts=[dict(reasoningEffort=e) for e in ["high","xhigh"]]) for family in ["astra","sol"]]
+        print(json.dumps(dict(id=req["id"],result=dict(data=rows))),flush=True)
+    sys.exit()
+if args[0] == "sandbox":"#)
+    .replace("assert model == \"inspector\"","assert model == 'gpt-8-astra' and 'model_reasoning_effort=\"xhigh\"' in args")
+    .replace("if json.loads(msg)[\"request\"][\"message\"] == \"speed\":","if json.loads(msg)['request']['message'] == 'first':")
+    .replace("task=\"verify speed\"","task='first'")
+    .replace("assert phase == \"respond\" and (msg == \"which\" or json.loads(msg)[\"request\"][\"message\"] == \"speed\")","assert phase=='respond' and model=='gpt-8-astra'");
+    let (dir, repo, config) = setup_with_cli(&cli)?;
+    let root = repo.path();
+    fs::create_dir(root.join("tests"))?;
+    fs::write(
+        root.join("tests/test_dogfood.py"),
+        r#"import unittest, subprocess, sys
+from pathlib import Path
+class Resume(unittest.TestCase):
+    def test_save_close_reopen(self):
+        subprocess.run([sys.executable,'-c','from answer import answer;open("session","w").write(str(answer))'],check=True)
+        self.assertIn(Path("session").read_text(),["3","42"])
+"#,
+    )?;
+    for args in [
+        vec!["add", "tests"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qm",
+            "replay fixture",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .status()?
+            .success());
+    }
+    let config = config.with_routing(
+        fuzukue_v3::routing::Routing {
+            family: fuzukue_v3::routing::Family::Auto,
+            improve: fuzukue_v3::routing::Improve::Active,
+            quota: false,
+            ..Default::default()
+        },
+        vec![],
+        None,
+        false,
+    );
+    let (tx, mut rx) = mpsc::channel(128);
+    let (_, pending) = prepare(
+        config,
+        text("first".into()),
+        tx,
+        Some(AgentRun {
+            workers: 1,
+            ..Default::default()
+        }),
+    )
+    .await?;
+    let mut checks = Vec::new();
+    while let Some(e) = rx.recv().await {
+        if let Event::Check(msg) = e {
+            checks.push(msg)
+        }
+    }
+    let log = fs::read_to_string(dir.path().join("log"))?;
+    assert!(
+        log.contains("first gpt-8-sol")
+            && log.contains("テスト失敗の修正 gpt-8-astra")
+            && log.contains("レビュー指摘の修正 gpt-8-astra"),
+        "{log}"
+    );
+    assert_eq!(log.matches("review gpt-8-astra").count(), 2);
+    assert!(
+        checks.iter().any(|s| s.contains("操作再生 1 件")),
+        "{checks:?}"
+    );
+    assert_eq!(fs::read_to_string(root.join("answer.py"))?, "answer = 0\n");
+    pending.unwrap().apply(root)?;
+    assert_eq!(fs::read_to_string(root.join("answer.py"))?, "answer = 42\n");
+    assert!(!root.join("session").exists());
+    Ok(())
+}

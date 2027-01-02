@@ -16,9 +16,14 @@ pub use bridge::{
 mod agents;
 mod coordination;
 pub use coordination::Coordination;
+mod adaptive;
+pub use adaptive::continuation;
 mod codex;
 mod demo;
+mod fast;
+mod quality;
 pub use agents::{prepare, route, PendingMerge};
+pub use fuzukue_v3::FastMode;
 mod isolated;
 pub use isolated::{integrate_topic, topic_head};
 mod models;
@@ -50,6 +55,10 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    metadata: adaptive::Shared,
+    auto: Option<Arc<adaptive::ContextPolicy>>,
+    plan: adaptive::Plan,
+    speed: Option<fast::Policy>,
     coordination: Option<Coordination>,
     tools: Vec<String>,
     supervised: bool,
@@ -136,6 +145,10 @@ impl Config {
     }
     fn isolated(self) -> Self {
         Self {
+            metadata: self.metadata,
+            auto: self.auto,
+            plan: self.plan,
+            speed: self.speed,
             coordination: self.coordination,
             tools: self.tools,
             supervised: self.supervised,
@@ -325,6 +338,10 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            metadata: Default::default(),
+            auto: None,
+            plan: Default::default(),
+            speed: None,
             coordination: None,
             tools: vec![],
             supervised: false,
@@ -392,6 +409,8 @@ pub struct Input {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
+    Routing(fuzukue_v3::routing::Trace),
+    Check(String),
     Charge(u64),
     Measured(fuzukue_v3::Measurement),
     Reassigned(usize, Model),
@@ -559,6 +578,8 @@ async fn execute(
     tx: mpsc::Sender<Event>,
 ) -> Result<Output> {
     let planning = config.permission == fuzukue_v3::PermissionMode::Plan;
+    let short = config.speed.is_some() && (config.plan.quick || config.light_input(&input));
+    config = config.short_call(short);
     if config.development.is_empty() && !planning {
         if input.references.is_none() {
             if let Some(output) = bridge::command::direct(&config, &input.message, &tx).await? {
@@ -589,7 +610,7 @@ async fn execute(
             let _ = tx
                 .send(Event::Tuning {
                     effort: model.effort.clone(),
-                    fast: model.fast,
+                    fast: config.fast(model.fast),
                 })
                 .await;
         }
@@ -649,14 +670,21 @@ async fn execute(
             .materials
             .insert("web/supplements".into(), finding.report);
     }
+    if config.permission.automatic() && !planning && !config.journal {
+        quality::investigate(&mut config, &input, &tx).await?;
+    }
     if let Some(path) = config
         .executable
         .as_ref()
         .filter(|_| config.permission.automatic() || planning)
     {
-        // One coordinator can read, edit, re-read and keep talking in the
-        // same MCP session. No round trip through read-only workers.
+        // Only this coordinator holds the original execution grant.
         let result = codex::invoke(&config, path, &input, codex::Stage::Act, Some(&tx)).await?;
+        let result = if planning {
+            result
+        } else {
+            quality::audit(&config, &input, path, result, &tx).await?
+        };
         return complete(&config, &input, result);
     }
     if planning {
@@ -704,7 +732,15 @@ async fn execute(
     }
     let mut workers = JoinSet::new();
     for (index, task) in plan.tasks.iter().cloned().enumerate() {
-        let config = config.clone();
+        let mut config = config
+            .clone()
+            .short_call(short && plan.tasks.len() == 1 && fast::short(&task));
+        if config.plan.team {
+            if let Some(worker) = config.plan.worker.clone() {
+                config = config.with_model(worker);
+                config.plan.ultra = false;
+            }
+        }
         let input = Arc::clone(&input);
         let tx = tx.clone();
         if config.executable.is_none() {
@@ -746,6 +782,16 @@ async fn execute(
     }
 
     let _ = tx.send(Event::Synthesizing).await;
+    let quick = config.plan.quick;
+    let config = config.short_call(quick);
+    if config.speed.is_some() && config.models.default.fast {
+        let _ = tx
+            .send(Event::Tuning {
+                effort: config.models.default.effort.clone(),
+                fast: config.fast(true),
+            })
+            .await;
+    }
     let result: Synthesis = match config.executable.as_ref() {
         Some(path) => {
             codex::invoke(
@@ -761,6 +807,11 @@ async fn execute(
             .await?
         }
         None => demo::synthesize(&input, &reports, config.permission.automatic()),
+    };
+    let result = if let Some(path) = config.executable.as_deref() {
+        quality::audit(&config, &input, path, result, &tx).await?
+    } else {
+        result
     };
     complete(&config, &input, result)
 }

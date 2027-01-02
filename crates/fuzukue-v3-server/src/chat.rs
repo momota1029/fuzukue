@@ -1,7 +1,7 @@
 use super::{store::Store, Server};
 use anyhow::{ensure, Context, Result};
 use fuzukue_v3::{stamp, Phase, Reply, Turn, Worker};
-use fuzukue_v3_chat::{self as chat, Event, Input, Output};
+use fuzukue_v3_chat::{self as chat, Event, FastMode, Input, Output};
 #[cfg(test)]
 use std::collections::BTreeMap;
 
@@ -119,7 +119,13 @@ impl Server {
             .map_err(|_| anyhow::anyhow!("補足を送信中です。"))?;
         let pending = {
             let mut doc = self.store.lock().unwrap().doc(&file)?;
-            let pending = super::inbox::prepare(doc.room_mut(&room)?, attachments)?;
+            let current = doc.room_mut(&room)?;
+            let retry = current
+                .turns
+                .last()
+                .and_then(|t| t.supplements.iter().find(|s| s.id == id))
+                .map(|s| s.attachments.clone());
+            let pending = super::inbox::prepare_request(current, attachments, retry)?;
             let t = doc
                 .room(&file, &room)
                 .and_then(|r| r.turns.last())
@@ -461,9 +467,15 @@ impl Server {
         {
             return Ok(Reply::Accepted);
         }
+        store.age_inbox(&file, crate::store::now_ms())?;
         let mut document = store.doc(&file)?;
         let doc = document.room_mut(&room)?;
-        let pending = super::inbox::prepare(doc, attachments)?;
+        let retry = doc
+            .turns
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.attachments.clone());
+        let pending = super::inbox::prepare_request(doc, attachments, retry)?;
         let names = pending
             .iter()
             .map(|(i, _)| i.name.clone())
@@ -491,29 +503,68 @@ impl Server {
         ensure!(!doc.active(), "この対話では別の依頼を処理中です");
         ensure!(!conflict, "同じ範囲で別の作業を処理中です");
         let permit = permit.context("依頼が集中しています")?;
-        let mut remaining = 96 * 1024usize;
-        let mut history = doc
+        // Explicit commands are local and never invoke a model.
+        let enabled = !self.demo;
+        let default_mode = store.fast_mode();
+        let mut turn_mode = None;
+        let ai_control =
+            enabled && !queued && names.is_empty() && crate::continuity::control(&message);
+        let control =
+            ai_control || enabled && !queued && names.is_empty() && FastMode::control(&message);
+        let mut chat = chat;
+        let mut local_reply = String::new();
+        if ai_control {
+            local_reply = crate::continuity::command(doc, &store.routing, &message);
+        } else if control {
+            if let Some(mode) = FastMode::command(&message) {
+                doc.fast_mode = Some(mode);
+                doc.fast_once = false;
+            } else if FastMode::reset(&message) {
+                doc.fast_mode = None;
+                doc.fast_once = false;
+            } else if FastMode::once(&message) {
+                doc.fast_once = true;
+            }
+            let mode = doc.fast_mode.unwrap_or(default_mode).label();
+            let next = if doc.fast_once {
+                "次の依頼だけ Fast を優先。その後は元の設定に戻ります。"
+            } else {
+                ""
+            };
+            local_reply = format!("この対話の速度は「{mode}」。{next}モデル・担当ごとに Fast がオンのときだけ使えます。自動では短い質問や振り分けを Fast、重い作業や最終確認を通常にします。対応する対話では、AI が作業中にも工程に合わせて通常と Fast を切り替えます。\n\n/fast auto … 自動　/fast on … Fast 固定　/fast off … 通常固定　/fast once … 次の依頼だけ Fast　/fast default … サーバー設定に戻す\n作業中の補足での変更は、その依頼の残りだけに適用します。");
+        } else if enabled {
+            let mode = if queued {
+                default_mode
+            } else if std::mem::take(&mut doc.fast_once) {
+                FastMode::On
+            } else {
+                doc.fast_mode.unwrap_or(default_mode)
+            };
+            turn_mode = Some(mode);
+            let prefs = if queued {
+                store.routing.clone()
+            } else {
+                doc.ai_once
+                    .take()
+                    .or_else(|| doc.ai.clone())
+                    .unwrap_or_else(|| store.routing.clone())
+            };
+            chat = chat.with_fast_mode(mode).with_routing(
+                prefs,
+                crate::continuity::feedback(doc),
+                crate::continuity::previous(doc),
+                queued,
+            );
+        }
+        let mut history = crate::continuity::history(doc, enabled, &manuscript);
+        let remembered = doc
             .turns
             .iter()
             .rev()
             .filter(|t| t.phase != Phase::Failed)
-            .take(10)
-            .take_while(|t| {
-                let len = t.message.len()
-                    + t.reply.len()
-                    + t.supplements
-                        .iter()
-                        .map(|s| s.input().len() + 2)
-                        .sum::<usize>();
-                if len > remaining {
-                    return false;
-                }
-                remaining -= len;
-                true
-            })
-            .map(|t| (t.user_message(), t.reply.clone()))
+            .take(1024)
+            .map(|t| t.id.clone())
             .collect::<Vec<_>>();
-        history.reverse();
         if let Some(launch) = launch {
             if let Some(summary) = handover.clone() {
                 history.push((
@@ -533,7 +584,14 @@ impl Server {
             read_workers,
             agents: agents.clone(),
             permission: Some(permission),
-            cancellable: true,
+            fast_mode: turn_mode,
+            cancellable: !control,
+            phase: if control {
+                Phase::Done
+            } else {
+                Phase::Planning
+            },
+            reply: local_reply,
             skill_bases,
             notebook,
             attachments: names.clone(),
@@ -554,6 +612,9 @@ impl Server {
             }
         } else {
             store.commit(&file, document)?;
+        }
+        if control {
+            return Ok(Reply::Accepted);
         }
         let app_id = references
             .as_ref()
@@ -605,6 +666,8 @@ impl Server {
         let owner = self.clone();
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let context = self.clone();
+        let started = std::time::Instant::now();
+        let scope = (file.clone(), room.clone());
         let runner = self.runtime.spawn(async move {
             let _lease = lease;
             let (input, memory) = if context.demo || agents.as_ref().is_some_and(|a| a.dedicated())
@@ -613,12 +676,12 @@ impl Server {
             } else {
                 let home = context.home.clone();
                 tokio::task::spawn_blocking(move || {
-                    let memory = fuzukue_v3::memory::context_for(
-                        &home,
-                        &input.message,
-                        input.references.is_none(),
-                    )
-                    .unwrap_or_default();
+                    let memory = context
+                        .memory
+                        .lock()
+                        .unwrap()
+                        .context(&home, &scope.0, &scope.1, &remembered, &input.message)
+                        .unwrap_or_default();
                     (input, memory)
                 })
                 .await
@@ -648,7 +711,12 @@ impl Server {
         self.runtime.spawn(async move {
             let _wake = owner.office.wake_on_drop();
             let _permit = permit;
+            let mut first_ms=None;
             while let Some(event) = rx.recv().await {
+                if first_ms.is_none() && matches!(&event,Event::Draft(s) if !s.is_empty()) ||
+                    first_ms.is_none()&&matches!(&event,Event::Progress(fuzukue_v3::ChatUpdate::Message{..})){
+                    first_ms=Some(started.elapsed().as_millis() as u64);
+                }
                 if let Err(e) = progress(&mut owner.store.lock().unwrap(), &file, &room, &id, event)
                 {
                     eprintln!("chat progress: {e:#}");
@@ -732,7 +800,7 @@ impl Server {
                     eprintln!("chat stop: {e:#}");
                 }
                 false
-            } else if let Err(e) = finish_with_head(&mut store, &file, &room, &id, result, head) {
+            } else if let Err(e) = finish_with_head(&mut store, &file, &room, &id, result, head,Some((first_ms,started.elapsed().as_millis() as u64))) {
                 eprintln!("chat: {e:#}");
                 let _ = finish(&mut store, &file, &room, &id, Err(e));
                 false
@@ -745,12 +813,18 @@ impl Server {
             if !finished {
                 return;
             }
-            if let Ok(doc) = store.doc(&file) {
+            if let Ok(mut doc) = store.doc(&file) {
                 drop(store);
                 if let Some(turn) = doc
-                    .room(&file, &room)
-                    .and_then(|r| r.turns.iter().find(|t| t.id == id))
+                    .room_mut(&room)
+                    .ok()
+                    .and_then(|r| r.turns.iter_mut().find(|t| t.id == id))
                 {
+                    // Filter only the detached copy used for retrieval. User
+                    // controls remain visible in the actual turn transcript.
+                    if enabled {
+                        turn.supplements.retain(|s| !s.attachments.is_empty() || !FastMode::control(&s.message));
+                    }
                     if let Err(e) = fuzukue_v3::memory::remember_in(&owner.home, &file, &room, turn)
                     {
                         eprintln!("memory: {e:#}");
@@ -785,6 +859,14 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         Event::Charge(micros) => {
             t.router_micros = Some(t.router_micros.unwrap_or_default().saturating_add(micros))
         }
+        Event::Routing(trace) => t.trace = Some(trace),
+        Event::Check(msg) => {
+            if let Some(trace) = &mut t.trace {
+                if trace.checks.len() < 16 {
+                    trace.checks.push(msg);
+                }
+            }
+        }
         Event::Measured(m) => t.measurements.push(m),
         Event::Reassigned(i, model) => {
             let worker = t.tasks.get_mut(i).context("unknown worker")?;
@@ -799,6 +881,11 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         Event::Draft(_) => unreachable!(),
         Event::Steering(available) => t.steerable = available,
         Event::Supplement(mut delivery) => {
+            if delivery.uploads.is_empty() {
+                if let Some(mode) = FastMode::command(&delivery.note.message) {
+                    t.fast_mode = Some(mode);
+                }
+            }
             delivery.note.after = t.progress.len();
             t.supplements.push(delivery.note.clone());
             let result = store
@@ -889,7 +976,7 @@ fn finish(
     id: &str,
     result: Result<Output>,
 ) -> Result<()> {
-    finish_with_head(store, file, app, id, result, String::new())
+    finish_with_head(store, file, app, id, result, String::new(), None)
 }
 
 fn finish_with_head(
@@ -899,6 +986,7 @@ fn finish_with_head(
     id: &str,
     result: Result<Output>,
     head: String,
+    timing: Option<(Option<u64>, u64)>,
 ) -> Result<()> {
     let mut doc = store.doc(file)?;
     let t = doc
@@ -909,6 +997,10 @@ fn finish_with_head(
         .context("inactive turn")?;
     t.cancellable = false;
     t.steerable = false;
+    if let (Some(trace), Some((first, elapsed))) = (&mut t.trace, timing) {
+        trace.first_ms = first.or(Some(elapsed));
+        trace.elapsed_ms = Some(elapsed);
+    }
     match result {
         Err(e) => {
             t.phase = Phase::Failed;

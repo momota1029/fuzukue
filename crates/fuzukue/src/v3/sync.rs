@@ -28,6 +28,7 @@ pub(super) fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
 #[derive(Clone)]
 pub enum Operation {
     Stop(String),
+    ManageInbox(String, Vec<String>, fuzukue_v3::InboxAction),
     BindProject {
         previous: String,
         project: String,
@@ -83,6 +84,13 @@ impl Operation {
     fn request(&self, file: &str, app_id: &str, k: &Known, journal: bool) -> Request {
         let file = file.to_string();
         match self {
+            Self::ManageInbox(base, names, action) => Request::ManageInbox {
+                file,
+                app_id: app_id.into(),
+                base: base.clone(),
+                names: names.clone(),
+                action: *action,
+            },
             Self::Stop(id) => Request::CancelTurn {
                 file,
                 app_id: app_id.into(),
@@ -339,6 +347,11 @@ impl Desk {
             self.last_list = Instant::now() - Duration::from_secs(5);
             self.next_sync = Instant::now();
         }
+        let list_interval = if self.threads.iter().any(|t| t.running) {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(4)
+        };
         // Finish background writes on their original connection. While a
         // hidden server has active threads, refresh just its list for the rail.
         if !self.foreground
@@ -348,7 +361,7 @@ impl Desk {
             && !self.dirty(cx)
             && self.app_event.is_none()
             && self.app_dirty(cx).is_none()
-            && (self.last_list.elapsed() <= Duration::from_secs(4)
+            && (self.last_list.elapsed() <= list_interval
                 || !self
                     .threads
                     .iter()
@@ -485,7 +498,7 @@ impl Desk {
         let app = self.apps[self.active].key.clone();
         let known = self.known.clone();
         let list = self.unconfirmed.is_none()
-            && (self.file.is_empty() || self.last_list.elapsed() > Duration::from_secs(4));
+            && (self.file.is_empty() || self.last_list.elapsed() > list_interval);
         let op = if save {
             let source = text(&self.source, cx);
             self.unconfirmed = Some(source.clone());
@@ -643,6 +656,12 @@ impl Desk {
                                         this.inbox = "@files".into();
                                         this.reveal_inbox(cx);
                                         w.blur(cx);
+                                    }
+                                    (Operation::ManageInbox(..), Reply::Accepted) => {
+                                        this.uploads.organizer.selected.clear();
+                                        this.uploads.organizer.review = None;
+                                        this.next_sync = Instant::now();
+                                        cx.notify();
                                     }
                                     (Operation::UndoRecord(_), Reply::Accepted) => {}
                                     (
@@ -880,8 +899,17 @@ impl Desk {
         if self.previous.is_none() && !is_dialogue(&self.file) {
             s.chat = s.chat.map(|_| vec![]);
             s.inbox = None;
+            s.inbox_settings = None;
         }
         if self.known == s.known {
+            if self.inbox == "@files" {
+                let o = &mut self.uploads.organizer;
+                let minute = o.display_time() / 60_000;
+                if o.display_minute != minute {
+                    o.display_minute = minute;
+                    cx.notify();
+                }
+            }
             return;
         }
         if let Some(source) = s.source.filter(|_| self.known.source != s.known.source) {
@@ -940,7 +968,18 @@ impl Desk {
         // a message that an older server might accept without its files.
         if s.chat.is_some() {
             self.uploads.supported = s.inbox.is_some();
-            self.uploads.items = s.inbox.unwrap_or_default();
+            let items = s.inbox.unwrap_or_default();
+            if self.uploads.items != items && self.archive.is_none() {
+                self.uploads.close_preview();
+            }
+            let o = &mut self.uploads.organizer;
+            if self.known.chat != s.known.chat {
+                o.selected.clear();
+                o.review = None;
+            }
+            o.settings = s.inbox_settings;
+            o.display_minute = o.display_time() / 60_000;
+            self.uploads.items = items;
         }
         if let Some(chat) = s.chat {
             if s.earlier > self.chat.len() {
@@ -953,7 +992,12 @@ impl Desk {
             self.chat.truncate(s.earlier);
             self.chat.extend(chat);
             if let Some(thread) = self.threads.iter_mut().find(|t| t.key == self.file) {
-                thread.running = self.chat.last().is_some_and(|turn| turn.phase.active());
+                let running = self.chat.last().is_some_and(|turn| turn.phase.active());
+                if thread.running && !running {
+                    // Fetch the server time promptly, even for very short turns.
+                    self.last_list = Instant::now() - Duration::from_secs(5);
+                }
+                thread.running = running;
             }
             self.confirm_supplement(w, cx);
             self.known.chat = s.known.chat;

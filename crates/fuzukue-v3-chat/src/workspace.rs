@@ -18,11 +18,23 @@ pub struct InboxFile {
     pub bytes: usize,
     pub mime: String,
     pub sha256: String,
+    #[serde(default)]
+    pub expires_ms: Option<u64>,
     #[serde(skip)]
     pub text: std::sync::OnceLock<String>,
 }
 
 impl InboxFile {
+    // A stream can outlive the attachment, including a previously cached
+    // extraction. Recheck at each MCP operation, also for supplements.
+    fn available(&self) -> bool {
+        self.expires_ms.is_none_or(|expiry| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|d| d.as_millis() < u128::from(expiry))
+        })
+    }
+
     fn data(&self) -> Result<Vec<u8>> {
         use sha2::{Digest, Sha256};
         let meta = self
@@ -113,6 +125,8 @@ pub(super) fn pdf_text(bytes: &[u8]) -> Result<String> {
 struct Workspace {
     additions: Option<std::path::PathBuf>,
     groups: usize,
+    speed_ready: Option<std::path::PathBuf>,
+    calls: u64,
     files: BTreeMap<String, String>,
     inbox: BTreeMap<String, InboxFile>,
     bridge: crate::Bridge,
@@ -146,6 +160,8 @@ impl Workspace {
         Self {
             additions: None,
             groups: 0,
+            speed_ready: None,
+            calls: 0,
             files,
             inbox: BTreeMap::new(),
             bridge: Default::default(),
@@ -177,6 +193,7 @@ impl Workspace {
                         path: dir.join(i.to_string()),
                         mime: item.mime,
                         sha256: item.sha256,
+                        expires_ms: item.expires_ms,
                         bytes: item.bytes,
                         text: Default::default(),
                     });
@@ -184,6 +201,26 @@ impl Workspace {
             self.groups += 1;
         }
         Ok(())
+    }
+
+    // Wait only for this stream's decision, never for a model. If the CLI
+    // lacks notifications or the counter is out of sync, fail open once.
+    fn wait_for_speed(&mut self) {
+        let Some(path) = &self.speed_ready else {
+            return;
+        };
+        self.calls += 1;
+        let started = std::time::Instant::now();
+        while let Ok(meta) = path.symlink_metadata() {
+            if !meta.is_file() || meta.len() >= self.calls {
+                return;
+            }
+            if started.elapsed() >= std::time::Duration::from_millis(100) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.speed_ready = None;
     }
 
     fn call(&mut self, params: &Value) -> Result<Value> {
@@ -204,16 +241,16 @@ impl Workspace {
                         .is_none_or(|v| v.as_object().is_some_and(|o| o.is_empty())),
                     "Expected no arguments"
                 );
-                let items: Vec<_> = self
-                    .files
-                    .iter()
-                    .map(|(name, text)| json!({"name":name,"length":text.chars().count()}))
-                    .chain(
-                        self.inbox
-                            .iter()
-                            .map(|(name, i)| json!({"name":name,"bytes":i.bytes,"mime":i.mime})),
-                    )
-                    .collect();
+                let items: Vec<_> =
+                    self.files
+                        .iter()
+                        .map(|(name, text)| json!({"name":name,"length":text.chars().count()}))
+                        .chain(
+                            self.inbox.iter().filter(|(_, i)| i.available()).map(
+                                |(name, i)| json!({"name":name,"bytes":i.bytes,"mime":i.mime}),
+                            ),
+                        )
+                        .collect();
                 Ok(json!({"items":items}))
             }
             Some("workspace_read") => {
@@ -228,6 +265,7 @@ impl Workspace {
                     self.receive_attachments()?;
                 }
                 let text = if let Some(item) = self.inbox.get(&name) {
+                    ensure!(item.available(), "Attachment expired");
                     if matches!(item.mime.as_str(), "image/png" | "image/jpeg") {
                         use base64::Engine;
                         ensure!(offset == 0, "Images do not support paging");
@@ -287,7 +325,9 @@ fn respond(workspace: &mut Workspace, request: Value) -> Option<Value> {
             out
         }
         Some("tools/call") => {
-            let (failed, text) = match workspace.call(&request["params"]) {
+            let result = workspace.call(&request["params"]);
+            workspace.wait_for_speed();
+            let (failed, text) = match result {
                 Ok(value) if value["type"] == "image" => {
                     return Some(
                         json!({"jsonrpc":"2.0","id":id,"result":{"content":[value],"isError":false}}),
@@ -404,6 +444,7 @@ pub fn serve_workspace() -> Result<()> {
     let snapshot: Snapshot = serde_json::from_slice(&data)?;
     let mut workspace = Workspace::new(snapshot.input);
     workspace.additions = snapshot.additions;
+    workspace.speed_ready = Some(std::path::Path::new(&path).with_file_name(crate::fast::READY));
     workspace.inbox = snapshot.inbox;
     workspace.bridge = snapshot.bridge;
     if snapshot.propose {
@@ -438,6 +479,32 @@ mod tests {
 
     fn read(arguments: Value) -> Value {
         json!({"name":"workspace_read","arguments":arguments})
+    }
+
+    #[test]
+    fn expiry_also_hides_cached_text_in_an_open_workspace() -> Result<()> {
+        let mut w = fixture(false);
+        let name = "inbox/sample.txt";
+        w.inbox.insert(
+            name.into(),
+            InboxFile {
+                path: Default::default(),
+                bytes: 3,
+                mime: "text/plain".into(),
+                sha256: String::new(),
+                expires_ms: None,
+                text: "abc".to_string().into(),
+            },
+        );
+        let get = read(json!({"name": name}));
+        assert_eq!(w.call(&get)?["text"], "abc");
+        w.inbox.get_mut(name).unwrap().expires_ms = Some(0);
+        assert!(w.call(&get).is_err());
+        assert!(!w
+            .call(&json!({"name":"workspace_list"}))?
+            .to_string()
+            .contains(name));
+        Ok(())
     }
 
     #[test]

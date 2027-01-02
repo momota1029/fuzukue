@@ -43,6 +43,7 @@ pub async fn route(config: Config, front: Model, prompt: String) -> Result<(Stri
         .await?;
     let config = config
         .isolated()
+        .short_call(prompt.len() <= 4096)
         .with_model(Model::new(choice.model, choice.effort, choice.fast));
     let (tx, mut rx) = mpsc::channel(16);
     let call = async move { respond(&config, &prompt, &tx).await };
@@ -145,6 +146,8 @@ pub async fn prepare(
     if let Some(output) = config.prepare_input(&input)? {
         return Ok((output, None));
     }
+    config.adapt(&input, &mut run, &tx).await?;
+    run.validate()?;
     config.tools.clone_from(&run.tools);
     let length = input.message.len()
         + config.guide.as_deref().map_or(0, str::len)
@@ -212,14 +215,23 @@ pub async fn prepare(
     } else {
         primary.clone()
     };
+    let quick = config.speed.is_some() && (config.plan.quick || config.light_input(&input));
+    // Dispatch is text-only. Long surveys and autonomous jobs are never cheap.
+    let short_desk = !run.economy
+        && !run.autonomous
+        && (quick
+            || ((front || git)
+                && length + run.guidance.len() <= 8192
+                && !crate::fast::large_workload(&input.message)));
+    let desk = config.clone().short_call(short_desk);
     let _ = tx.send(Event::Model(speaker.id.clone())).await;
     let _ = tx
         .send(Event::Tuning {
             effort: speaker.effort.clone(),
-            fast: speaker.fast,
+            fast: desk.fast(speaker.fast),
         })
         .await;
-    let desk = config.clone().with_model(speaker);
+    let desk = desk.with_model(speaker);
     let mut context = json!({"message":input.message, "history":input.history, "guidance":run.guidance, "plan_only":plan_only,"office":office(&config)});
     config.add_guide(&mut context);
     if !git && !front {
@@ -372,6 +384,7 @@ pub async fn prepare(
     if deferred && run.model.is_empty() && plan.tasks.iter().any(|t| t.choice == 0) {
         primary = select(&config, &input, &tx).await?;
     }
+    let short_job = quick && plan.tasks.len() == 1 && !run.economy && !run.autonomous;
     let jobs = plan
         .tasks
         .drain(..)
@@ -381,7 +394,8 @@ pub async fn prepare(
             } else {
                 Model::plain(run.candidates[a.choice - 1].clone())
             };
-            (config.clone().with_model(model), a)
+            let short = short_job && crate::fast::short(&a.task);
+            (config.clone().short_call(short).with_model(model), a)
         })
         .collect::<Vec<_>>();
     ensure!(
@@ -402,6 +416,7 @@ pub async fn prepare(
     if git && workspace.is_none() {
         workspace = Some(open_workspace(&config, root).await?);
     }
+    let desk = desk.short_call(config.plan.quick);
     let team = survey.map(|findings| autonomous::Team::new(findings, desk.clone(), &jobs));
     let checks = checks::Checks::new(repair, &run, &input.message, team);
     let (reports, workspace, changes, consultation) =
@@ -423,6 +438,14 @@ pub async fn prepare(
         }
         if let Some(exchange) = consultation {
             summary["consultation"] = exchange;
+        }
+        if desk.speed.is_some() && desk.models.default.fast {
+            let _ = tx
+                .send(Event::Tuning {
+                    effort: desk.models.default.effort.clone(),
+                    fast: desk.fast(true),
+                })
+                .await;
         }
         match respond(&desk, &summary.to_string(), &tx).await {
             Ok(text) if text.len() <= 384 * 1024 => reply = text,
@@ -601,7 +624,7 @@ async fn batch(
         .map(|(cfg, task)| fuzukue_v3::Worker {
             model: label(&cfg.models.default.id).to_owned(),
             effort: cfg.models.default.effort.clone(),
-            fast: cfg.models.default.fast,
+            fast: cfg.fast(cfg.models.default.fast),
             task: task.task.clone(),
             paths: task.paths.clone(),
             ..Default::default()
@@ -781,7 +804,9 @@ async fn worker(
                 ),
             )
             .await;
-            tx.send(Event::Reassigned(index, next.models.default.clone()))
+            let mut replacement = next.models.default.clone();
+            replacement.fast = next.fast(replacement.fast);
+            tx.send(Event::Reassigned(index, replacement))
                 .await
                 .context("作業が中断されました")?;
             *config = next;

@@ -13,6 +13,7 @@ fn host(dir: &Path) -> Result<(Runtime, Server)> {
     let home = dir.join("state");
     let store = Store::open(&root, &home)?;
     let server = Server {
+        memory: Default::default(),
         running: Default::default(),
         office: Arc::new(Office::open(&home)),
         tickets: Default::default(),

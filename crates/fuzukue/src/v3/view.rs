@@ -62,6 +62,17 @@ mod reception;
 mod tree;
 pub(crate) use tree::Tree;
 
+fn completion_label(ms: u64) -> Option<String> {
+    let time = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?
+        .with_timezone(&chrono::Local);
+    let pattern = if time.date_naive() == chrono::Local::now().date_naive() {
+        "%H:%M"
+    } else {
+        "%Y/%m/%d"
+    };
+    Some(time.format(pattern).to_string())
+}
+
 fn label(t: impl Into<String>) -> Div {
     div()
         .text_size(px(12.))
@@ -326,6 +337,7 @@ impl Desk {
             key,
             title,
             running,
+            completed_at,
             closed_at,
             archive_at,
         } in entries
@@ -373,13 +385,33 @@ impl Desk {
                     )
                     .when(running, |el| {
                         el.child(
-                            div()
+                            h_flex()
                                 .flex_none()
+                                .rounded_full()
+                                .bg(rgb(SOFT))
+                                .px_2()
+                                .py_1()
+                                .gap_1()
                                 .text_size(px(11.))
                                 .text_color(rgb(GREEN))
+                                .child(div().size(px(7.)).rounded_full().bg(rgb(GREEN)))
                                 .child(tr!("v3-working")),
                         )
                     })
+                    .when(
+                        !history && !running && archive_at.is_none() && completed_at > 0,
+                        |el| {
+                            el.when_some(completion_label(completed_at), |el, time| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(MUTED))
+                                        .child(time),
+                                )
+                            })
+                        },
+                    )
                     .when(!history && archive_at.is_some() && !running, |el| {
                         el.child(
                             label(if archive_at == Some(0) {

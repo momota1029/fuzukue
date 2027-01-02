@@ -636,6 +636,9 @@ def check_threads(address):
         assert b("sync", "snapshot", file=":dialogue")["chat"] == []
         threads = a("list", "files")["threads"]
         assert threads[1]["title"] == "メールの下書き"
+        times = {row["key"]: row["completed_at"] for row in threads if row["key"] in (mail, plan)}
+        assert times[mail] > 0 and times[plan] > 0 and times[mail] != times[plan]
+        assert all(not row.get("running") for row in threads)
         b(
             "rename_thread",
             "thread",
@@ -655,7 +658,7 @@ def check_threads(address):
         a("save", "error", file=plan, base=first["known"]["source"], source="fake")
         opened = thread_index(a)
         assert list(opened) == [plan, mail, ":dialogue"]
-        assert opened[plan] == {"key": plan, "title": "予定"}
+        assert opened[plan] == {"key": plan, "title": "予定", "completed_at": times[plan]}
         a("close_thread", "error", file=FILE, after_minutes=5)
         a("archive_thread", "error", file=FILE, archived=True)
         closed = {}

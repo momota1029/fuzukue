@@ -102,6 +102,12 @@ impl Workspace {
             .map(|(_, names)| names.iter().cloned().collect())
     }
 
+    pub(crate) fn original_checkout(&self) -> Result<TempDir> {
+        let id = self.baseline();
+        let copy = snapshot(self.scratch.path(), id)?;
+        run(git(copy.path()).args(["checkout", "-q", "--detach", id]))?;
+        Ok(copy)
+    }
     pub(crate) fn checkout(&self) -> Result<TempDir> {
         let id = self.latest();
         let copy = snapshot(self.scratch.path(), id)?;
