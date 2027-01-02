@@ -368,7 +368,12 @@ fn evaluation(input: &str) -> Option<(&str, &str)> {
 
 /// TeX's explicitly sized delimiters are independent atoms. In particular,
 /// an aligned equation may put the two sides in different rows or cells.
-fn fixed_fence<'a>(cmd: &str, input: &'a str, operand: bool) -> Option<(String, &'a str)> {
+fn fixed_fence<'a>(
+    doc: &Document,
+    cmd: &str,
+    input: &'a str,
+    operand: bool,
+) -> Option<(String, &'a str)> {
     // \mathrel may enclose an arbitrary formula. Consume the wrapper
     // only when its entire argument is a single sized vertical bar.
     let (cmd, input, wrapper) = if cmd == "mathrel" {
@@ -403,31 +408,42 @@ fn fixed_fence<'a>(cmd: &str, input: &'a str, operand: bool) -> Option<(String, 
         Some(_) => return None,
         None => tail,
     };
-    let gap = if operand && cmd == size && class == "mathopen" {
+    // Bare \big( is Ord. Translating it as Open drops Op–Ord on
+    // the left and Ord–Op on the right, as in \int\!\Big(\cos x.
+    let ordinary = cmd == size && class == "mathopen";
+    let before = if ordinary && operand { r"\," } else { "" };
+    let after = if ordinary
+        && command(tail.trim_start())
+            .is_some_and(|(next, t)| operator_tail(next, t, doc.operator_suffix(next)).is_some())
+    {
         r"\,"
     } else {
         ""
     };
-    Some((format!(r"{gap}\{class}{{\{size}{mark}}}"), tail))
+    Some((format!(r"{before}\{class}{{\{size}{mark}}}{after}"), tail))
 }
 
 #[test]
 fn fixed_mid_keeps_the_relation_class_and_the_rest_of_the_formula() {
+    let doc = Document::default();
     for size in ["big", "Big", "bigg", "Bigg"] {
         for mark in ["|", r"\vert"] {
             let suffix = format!("{mark} x");
             let wrapped = format!(r"{{ \{size}{mark} }} x");
             let expected = Some((format!(r"\mathrel{{\{size}|}}"), " x"));
-            assert_eq!(fixed_fence(&format!("{size}m"), &suffix, false), expected);
-            assert_eq!(fixed_fence("mathrel", &wrapped, false), expected);
             assert_eq!(
-                fixed_fence(size, &suffix, false),
+                fixed_fence(&doc, &format!("{size}m"), &suffix, false),
+                expected
+            );
+            assert_eq!(fixed_fence(&doc, "mathrel", &wrapped, false), expected);
+            assert_eq!(
+                fixed_fence(&doc, size, &suffix, false),
                 Some((format!(r"\mathord{{\{size}|}}"), " x"))
             );
         }
     }
-    assert_eq!(fixed_fence("mathrel", r"{\Big|x}", false), None);
-    assert_eq!(fixed_fence("mathrel", r"{\Big(}", false), None);
+    assert_eq!(fixed_fence(&doc, "mathrel", r"{\Big|x}", false), None);
+    assert_eq!(fixed_fence(&doc, "mathrel", r"{\Big(}", false), None);
 }
 
 #[test]
@@ -450,6 +466,31 @@ $\dist\bigl(z\bigr)$ and $\other\big(w\big)$.
     );
     assert!(doc.text.contains(r"\,\mathopen{\Big[}"), "{}", doc.text);
     assert_eq!(doc.text.matches(r"\,\mathopen{").count(), 2, "{}", doc.text);
+    Ok(())
+}
+
+#[test]
+fn plain_sized_fences_preserve_gaps_for_operators_on_either_side() -> Result<()> {
+    let doc = Document::parse(
+        r"\documentclass{amsart}
+\newcommand{\dist}{\operatorname{dist}}
+\begin{document}
+$\big(\cos x\big)$ and $\int\!\Big(\cos x\Big)$.
+$\big[\dist(X)\big]$ and $\bigl(\cos y\bigr)$.
+$\Bigl[\sin x\Bigr]$ and $\big( x \big)$.
+$\int\!\Bigl(y\Bigr)$.
+\end{document}",
+        false,
+    )?;
+    assert!(doc.text.contains(r"\mathopen{\big(}\,"), "{}", doc.text);
+    assert!(doc.text.contains(r"\int\mathopen{\Big(}\,"), "{}", doc.text);
+    assert!(
+        doc.text.contains(r"\int\!\mathopen{\Big(}y"),
+        "{}",
+        doc.text
+    );
+    assert!(doc.text.contains(r"\mathopen{\big[}\,"), "{}", doc.text);
+    assert_eq!(doc.text.matches(r"}\,").count(), 3, "{}", doc.text);
     Ok(())
 }
 
@@ -1470,8 +1511,15 @@ impl Document {
                     operands.insert(at);
                 }
             }
-            if let Some((symbol, rest)) = fixed_fence(cmd, t, operands.remove(&t.len())) {
-                self.text.push_str(&symbol);
+            if let Some((symbol, rest)) = fixed_fence(self, cmd, t, operands.remove(&t.len())) {
+                // An adjacent \! cancels the implicit thin space.
+                // Avoid emitting a redundant "negthin thin" in Yumark.
+                if self.text.ends_with(r"\!") && symbol.starts_with(r"\,") {
+                    self.text.truncate(self.text.len() - 2);
+                    self.text.push_str(&symbol[2..]);
+                } else {
+                    self.text.push_str(&symbol);
+                }
                 s = rest;
                 continue;
             }

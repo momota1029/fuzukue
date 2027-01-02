@@ -159,21 +159,15 @@ pub(super) fn arg(s: &str) -> Option<(&str, &str)> {
     Some(s.split_at(s.chars().next()?.len_utf8()))
 }
 
-// In TeX, \min_i\big( has an Op–Ord thin space, but \min_i\bigl(
-// has none. Track the exact input position past both possible scripts.
-// A separator, another operand or explicit glue ends the adjacency.
-pub(super) fn sized_operand(cmd: &str, tail: &str, declared: Option<&str>) -> Option<usize> {
-    // Sync reads the author's original file, including comments between
-    // the operator, its scripts and the size command.
-    fn skip(s: &str) -> &str {
-        let mut rest = s.trim_start();
-        while let Some(comment) = rest.strip_prefix('%') {
-            rest = comment.split_once('\n').map_or("", |(_, t)| t.trim_start());
-        }
-        rest
-    }
-    let mut s = match cmd {
-        "operatorname" | "mathop" => group(skip(tail.trim_start_matches('*')))?.1,
+// Use the same operator recognition on both sides of an ordinary
+// sized fence. A declared command can include a required suffix.
+pub(super) fn operator_tail<'a>(
+    cmd: &str,
+    tail: &'a str,
+    declared: Option<&str>,
+) -> Option<&'a str> {
+    Some(match cmd {
+        "operatorname" | "mathop" => group(skip_math_comments(tail.trim_start_matches('*')))?.1,
         "min" | "max" | "inf" | "sup" | "lim" | "liminf" | "limsup" | "injlim" | "projlim"
         | "varliminf" | "varlimsup" | "varinjlim" | "varprojlim" | "log" | "ln" | "exp" | "sin"
         | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh"
@@ -182,17 +176,37 @@ pub(super) fn sized_operand(cmd: &str, tail: &str, declared: Option<&str>) -> Op
         | "bigcap" | "bigcup" | "bigvee" | "bigwedge" | "bigoplus" | "bigotimes" | "bigodot"
         | "biguplus" | "bigsqcup" => tail,
         _ => tail.strip_prefix(declared?)?,
-    };
-    if let Some(("limits" | "nolimits" | "displaylimits", after)) = command(skip(s)) {
+    })
+}
+
+// Sync reads the author's original file, including comments between
+// the operator, its scripts and the size command.
+fn skip_math_comments(s: &str) -> &str {
+    let mut rest = s.trim_start();
+    while let Some(comment) = rest.strip_prefix('%') {
+        rest = comment.split_once('\n').map_or("", |(_, t)| t.trim_start());
+    }
+    rest
+}
+
+// In TeX, \min_i\big( has an Op–Ord thin space, but \min_i\bigl(
+// has none. Track the exact input position past both possible scripts.
+// Negative thin glue offsets the implicit space without changing atoms.
+pub(super) fn sized_operand(cmd: &str, tail: &str, declared: Option<&str>) -> Option<usize> {
+    let mut s = operator_tail(cmd, tail, declared)?;
+    if let Some(("limits" | "nolimits" | "displaylimits", after)) = command(skip_math_comments(s)) {
         s = after;
     }
     for _ in 0..2 {
-        let Some(script) = skip(s).strip_prefix(['^', '_']) else {
+        let Some(script) = skip_math_comments(s).strip_prefix(['^', '_']) else {
             break;
         };
-        s = arg(skip(script))?.1;
+        s = arg(skip_math_comments(script))?.1;
     }
-    let (size, after) = command(skip(s))?;
+    if let Some(tail) = skip_math_comments(s).strip_prefix(r"\!") {
+        s = tail;
+    }
+    let (size, after) = command(skip_math_comments(s))?;
     matches!(
         size.strip_suffix('l').unwrap_or(size),
         "big" | "Big" | "bigg" | "Bigg"
