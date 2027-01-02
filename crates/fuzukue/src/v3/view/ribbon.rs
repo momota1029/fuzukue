@@ -1715,11 +1715,17 @@ impl Desk {
                 tr!("deck-double-click"),
                 tr!("deck-multi-select"),
                 tr!("deck-marquee"),
-                tr!("deck-shortcuts"),
-                tr!("deck-link-hint"),
             ] {
                 col = col.child(label(hint))
             }
+            let key = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            col = col
+                .child(label(tr!("deck-shortcuts", key = key)))
+                .child(label(tr!("deck-link-hint", key = key)));
         }
         col = col.child(line()).child(
             h_flex()

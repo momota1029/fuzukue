@@ -988,12 +988,18 @@ impl Paper {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Ctrl-click bypasses object selection in the slide editor on PC.
+        // Keep macOS control-click and ordinary manuscript gestures intact.
+        let slide_control =
+            !cfg!(target_os = "macos") && self.writing && self.slides() && event.modifiers.control;
+        let slide_link =
+            slide_control || (event.modifiers.platform && self.writing && self.slides());
         // Option-click is the ordinary editor gesture inside a link.
         if (event.click_count != 1 && self.stack.reveal.is_none())
             || event.modifiers.alt
             || (event.modifiers.shift
                 && (self.writing || event.modifiers.platform || self.index.rows.is_empty()))
-            || event.modifiers.control
+            || (event.modifiers.control && !slide_control)
             || w.has_marked_text(cx)
             || !self.links_ready(cx)
         {
@@ -1018,7 +1024,7 @@ impl Paper {
             &page.features.links,
             point,
             (page.width_pt, page.height_pt),
-            event.modifiers.platform,
+            event.modifiers.platform && !slide_link,
             self.stack.history.back().map(|step| step.sites.0),
         );
         // PDF link destinations can be a point in the margin. For a
@@ -1050,7 +1056,7 @@ impl Paper {
                 return false;
             }
             let spot = match &action {
-                Some(ReferenceAction::Go(from, _)) if self.writing => Some(*from),
+                Some(ReferenceAction::Go(from, _)) if self.writing && !slide_link => Some(*from),
                 Some(ReferenceAction::Choose(from, _)) => Some(*from),
                 _ => None,
             };
