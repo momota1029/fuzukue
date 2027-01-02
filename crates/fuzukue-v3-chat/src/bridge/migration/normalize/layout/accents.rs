@@ -85,7 +85,15 @@ pub(super) fn kernel(s: &str, amsart: bool) -> [bool; 2] {
 // resolves active branches and macro calls. Literal text in a formula
 // and unused commands in the preamble must not affect the writer.
 pub(super) fn used(cm: [bool; 2], source: &str, map: &serde_json::Value) -> bool {
-    if cm == [false; 2] {
+    used_pair(["widehat(", "widetilde("], cm, source, map)
+}
+
+pub(super) fn used_braces(source: &str, map: &serde_json::Value) -> bool {
+    used_pair(["underbrace(", "overbrace("], [true; 2], source, map)
+}
+
+fn used_pair(names: [&str; 2], enabled: [bool; 2], source: &str, map: &serde_json::Value) -> bool {
+    if enabled == [false; 2] {
         return false;
     }
     let mut found = false;
@@ -108,22 +116,19 @@ pub(super) fn used(cm: [bool; 2], source: &str, map: &serde_json::Value) -> bool
                     chars.next();
                 } else if ch == '"' {
                     quoted = !quoted;
-                } else if ch == 'w'
-                    && !quoted
+                } else if !quoted
+                    && names.iter().any(|name| name.starts_with(ch))
                     && !text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
                 {
-                    let standard = if text[at..].starts_with("widehat(") {
-                        cm[0]
-                    } else if text[at..].starts_with("widetilde(") {
-                        cm[1]
-                    } else {
+                    let Some(i) = names.iter().position(|name| text[at..].starts_with(*name))
+                    else {
                         continue;
                     };
                     // A document-wide setting cannot represent a mixed pair.
-                    if !standard {
+                    if !enabled[i] {
                         return false;
                     }
-                    if cm == [true; 2] {
+                    if enabled == [true; 2] {
                         return true;
                     }
                     found = true;
@@ -132,6 +137,54 @@ pub(super) fn used(cm: [bool; 2], source: &str, map: &serde_json::Value) -> bool
         }
     }
     found
+}
+
+#[test]
+fn js_braces_follow_mathtools_only_for_active_converted_math() {
+    let writer = |class: &str, setup: &str, body: &str, math: &str| {
+        let layout =
+            super::Layout::parse(&format!(r"\documentclass{{{class}}}{setup}"), body, false);
+        let header = "article(manuscript::get())";
+        let source = format!("{header}\n{math}");
+        let map = serde_json::json!({"math":{"formulas":[{
+            "yu_start":header.len()+1, "yu_end":source.len()
+        }]}});
+        let mut changes = Vec::new();
+        layout.style(&source, &map, &[], &mut changes, &mut String::new());
+        changes
+            .into_iter()
+            .find(|c| c.end == header.len())
+            .unwrap()
+            .insert
+    };
+    let load = r"\RequirePackage[fixamsmath]{amsmath, mathtools}";
+    let body = r"$\underbrace{x}_n$";
+    let math = "$ underbrace(x,text=n) $";
+    for class in ["jsarticle", "jsbook", "jsreport"] {
+        let implicit = format!("{class}(manuscript::get())");
+        let explicit = format!("{class}(mathtools=true, manuscript::get())");
+        assert_eq!(writer(class, load, body, math), explicit);
+        let setup = r"\usepackage{mathtools}\newcommand{\markit}{\overbrace{x}}";
+        assert_eq!(
+            writer(class, setup, r"$\markit$", "$ overbrace(x) $"),
+            explicit
+        );
+        assert_eq!(writer(class, setup, "$x$", "$ x $"), implicit);
+        assert_eq!(writer(class, "", body, math), implicit);
+        assert_eq!(writer(class, load, r"% \overbrace{xy}", math), implicit);
+        let reset =
+            format!(r"{load}\let\underbrace\LaTeXunderbrace\let \overbrace = \LaTeXoverbrace");
+        assert_eq!(writer(class, &reset, body, math), implicit);
+        assert_eq!(
+            writer(class, r"\iffalse\usepackage{mathtools}\fi", body, math),
+            implicit
+        );
+    }
+    for class in ["article", "ltjsarticle", "bxjsarticle"] {
+        assert!(!writer(class, load, body, math).contains("mathtools="));
+    }
+    let literal = r#"$ "underbrace(x)" myoverbrace(x) $"#;
+    assert!(!writer("jsarticle", load, body, literal).contains("mathtools="));
 }
 
 #[test]

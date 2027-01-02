@@ -7322,9 +7322,14 @@ See $\eqref{eq:later}$.
 \newcommand{\parthead}[2]{\clearpage\refstepcounter{section}\label{#1}#2}
 \newcommand{\localhead}[3]{\refstepcounter{subsection}\label{#1}#2 #3}
 \newcommand{\whereis}[1]{\hyperref[#1]{p.\pageref*{#1}}}
+\newcommand{\jumppage}[1]{\hyperref[#1]{\textsf{p.\pageref*{#1}}}}
+\newcommand{\stepref}[1]{\hyperref[#1]{\textsf{(\ref*{#1})}}}
+\newcommand{\lineitem}[4]{\noindent\makebox[.075\linewidth][l]{\jumppage{#1}}\makebox[.285\linewidth][l]{\hyperref[#1]{$#2$}}#3\hfill #4\par}
 \begin{document}
 \parthead{a}{First}
 See \whereis{b} and \ref{b}.
+See also \jumppage{b}.
+\lineitem{b}{K}{Space}{\stepref{b}}
 \localhead{s}{Small}{}
 Text.
 \newpage
@@ -7337,6 +7342,18 @@ See \pageref{a}.
             2
         );
         assert_eq!(doc.markers.iter().filter(|m| *m == r"\pageref").count(), 2);
+        assert_eq!(
+            doc.markers.iter().filter(|m| *m == r"\page_number").count(),
+            2
+        );
+        assert_eq!(
+            doc.markers.iter().filter(|m| *m == r"\plain_ref").count(),
+            1
+        );
+        assert_eq!(
+            doc.markers.iter().filter(|m| *m == r"\sans_serif[").count(),
+            3
+        );
         assert!(doc.text.contains(r"\section{First}") && doc.text.contains(r"\subsection{Small}"));
         if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
             || std::env::var_os("YUMARK_FONTS").is_none()
@@ -7355,6 +7372,17 @@ See \pageref{a}.
         let files = project.verify_migration(&folder, &source, &map)?;
         assert!(source.contains(r"\linked_page:sec_b;"));
         assert!(source.contains(r"\linked_page:sec_a;"));
+        assert_eq!(
+            source
+                .matches(r#"\link_to("sec_b")[\sans_serif[p.\page_number:sec_b;]]"#)
+                .count(),
+            2,
+            "{source}"
+        );
+        assert!(
+            source.contains(r#"\link_to("sec_b")[\sans_serif[(\plain_ref:sec_b;)]]"#),
+            "{source}"
+        );
         assert_eq!(source.matches(r"\number_ref:sec_b").count(), 1);
         let mut composer = fuzukue_v3::layout::Composer::default();
         assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 2);

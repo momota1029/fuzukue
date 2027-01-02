@@ -74,6 +74,7 @@ fn call<'a>(name: &str, tail: &'a str, forms: &BTreeSet<(&str, bool)>) -> Option
     let prefixes: &'static [&'static str] = match name {
         "eqref" if !star => &[r#"\eqnum(""#, r"\paren_ref:"],
         "myref" => &[r#"\eqnum(""#, r"\paren_ref:", r"\number_ref:"],
+        "atpage" => &[r"\linked_page:", r"\page_ref:"],
         "cref" | "Cref" | "autoref" => &[r#"\eqnum(""#, r#"\refnum(""#, r"\ref:"],
         "ref" if star => &[
             r#"\refnum_plain(""#,
@@ -119,8 +120,36 @@ fn call<'a>(name: &str, tail: &'a str, forms: &BTreeSet<(&str, bool)>) -> Option
     })
 }
 
+// Either copy of the label can align with the original macro argument.
+// Select the full caption only when both targets still agree.
+fn styled_number(draft: &str, at: usize, name: &str, cmd: &str) -> Option<(usize, usize)> {
+    let (middle, close) = match cmd {
+        "myref" => (r#"")[\sans_serif[(\plain_ref:"#, ";)]]"),
+        "atpage" => (r#"")[\sans_serif[p.\page_number:"#, ";]]"),
+        _ => return None,
+    };
+    let open = r#"\link_to(""#;
+    let from =
+        draft.ceil_char_boundary(at.saturating_sub(open.len() + 2 * name.len() + middle.len()));
+    let start = from + draft[from..at].rfind(open)?;
+    let outer = start + open.len();
+    let inner = outer + name.len() + middle.len();
+    if !(outer..outer + name.len()).contains(&at) && !(inner..inner + name.len()).contains(&at) {
+        return None;
+    }
+    let rest = draft[outer..]
+        .strip_prefix(name)?
+        .strip_prefix(middle)?
+        .strip_prefix(name)?
+        .strip_prefix(close)?;
+    Some((start, draft.len() - rest.len()))
+}
+
 impl Call<'_> {
-    fn destination(&self, draft: &str, at: usize, name: &str) -> Option<(usize, usize)> {
+    fn destination(&self, draft: &str, at: usize, name: &str, cmd: &str) -> Option<(usize, usize)> {
+        if let Some(span) = styled_number(draft, at, name, cmd) {
+            return Some(span);
+        }
         let prior = &draft[draft.ceil_char_boundary(at.saturating_sub(320))..at];
         let start = at - (prior.len() - prior.rfind('\\')?);
         let text = &draft[start..];
@@ -209,7 +238,7 @@ pub(super) fn anchors(
             {
                 continue;
             }
-            if let Some(span) = found.destination(draft, output[at].offset, name) {
+            if let Some(span) = found.destination(draft, output[at].offset, name, cmd) {
                 if hit.replace(span).is_some_and(|old| old != span) {
                     hit = None;
                     break;
@@ -219,5 +248,37 @@ pub(super) fn anchors(
         if let Some((start, stop)) = hit {
             record(token.leaf, [token.offset, end, start, stop]);
         }
+    }
+}
+
+#[test]
+fn styled_number_selects_the_whole_link_from_either_key() {
+    for (cmd, caption, old) in [
+        (
+            "myref",
+            r"\sans_serif[(\plain_ref:eq_first;)]",
+            r"\number_ref:eq_first;",
+        ),
+        (
+            "atpage",
+            r"\sans_serif[p.\page_number:eq_first;]",
+            r"\linked_page:eq_first;",
+        ),
+    ] {
+        let call = call(cmd, "{eq:first}", &BTreeSet::new()).unwrap();
+        let link = format!(r#"\link_to("eq_first")[{caption}]"#);
+        let text = format!("参照 {link}、{old}");
+        let start = text.find(&link).unwrap();
+        let span = (start, start + link.len());
+        for (at, _) in text[..span.1].match_indices("eq_first") {
+            assert_eq!(call.destination(&text, at + 3, "eq_first", cmd), Some(span));
+        }
+        let edited = text.replacen("eq_first", "eq_other", 1);
+        let at = edited.find("eq_first").unwrap();
+        assert_eq!(call.destination(&edited, at, "eq_first", cmd), None);
+        assert_eq!(
+            call.destination(&text, text.rfind("eq_first").unwrap(), "eq_first", cmd),
+            Some((text.len() - old.len(), text.len()))
+        );
     }
 }

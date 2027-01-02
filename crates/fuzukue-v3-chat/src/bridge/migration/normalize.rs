@@ -1569,7 +1569,7 @@ impl Document {
         } else {
             doc.text.push_str(preamble);
         }
-        if doc.layout.ams.is_some() {
+        if doc.layout.ams.is_some() || doc.layout.js.as_ref().is_some_and(|js| js.is_jsclass()) {
             // The math reader treats every \let as a potential user
             // definition. Hide just the two layout commands it cannot
             // interpret, keeping byte offsets, newlines and the original.
@@ -7180,6 +7180,47 @@ impl Document {
         }
     }
 
+    // Preserve a single link around the complete caption. A starred
+    // reference inside it supplies the live digits without a nested link.
+    fn styled_number_link(&mut self, body: &str, key: &str) -> Result<bool> {
+        if self.layout.js.is_none() && self.layout.ams.is_none() {
+            return Ok(false);
+        }
+        let Some((caption, "")) = body.trim().strip_prefix(r"\hyperref[#1]").and_then(group) else {
+            return Ok(false);
+        };
+        let page = match caption {
+            r"\textsf{p.\pageref*{#1}}" => true,
+            r"\textsf{(\ref*{#1})}" => false,
+            _ => return Ok(false),
+        };
+        self.field_link(body, caption, key, caption, |doc| {
+            doc.emit(r"\sans_serif[");
+            if page {
+                doc.text.push_str("p.");
+                doc.reference_marker(key, Some(r"\page_number"));
+            } else {
+                doc.text.push('(');
+                doc.emit(r"\plain_ref");
+                doc.reference(key, false);
+                doc.text.push(')');
+            }
+            doc.emit("]");
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    fn index_page(&mut self, body: &str, key: &str) -> Result<()> {
+        if !self.styled_number_link(body, key)? {
+            if body.contains(r"p.\pageref") {
+                self.text.push_str("p.");
+            }
+            self.reference(key, true);
+        }
+        Ok(())
+    }
+
     fn wrapper<'a>(&mut self, cmd: &str, tail: &'a str, depth: usize) -> Result<Option<&'a str>> {
         let (n, body) = self.macros[cmd].clone();
         if n == 0
@@ -7335,6 +7376,11 @@ impl Document {
             if let Some(end) = self.local_heading(cmd, &body, &args, rest, depth)? {
                 return Ok(Some(end));
             }
+        }
+        // Resolve these wrappers before generic expansion drops the
+        // surrounding link on a number pointing to the same label.
+        if n == 1 && self.styled_number_link(&body, args[0])? {
+            return Ok(Some(rest));
         }
         if self.reading_wrapper(cmd, &body, &args, depth)? {
             return Ok(Some(rest));
@@ -7549,14 +7595,14 @@ impl Document {
                 })
                 .filter_map(|(cmd, _)| self.macros.get(cmd))
                 .find(|(n, b)| *n == 1 && b.contains(r"\pageref"))
-                .map(|(_, b)| b.contains(r"p.\pageref"));
+                .map(|(_, b)| b.clone());
             let columns = self
                 .layout
                 .js
                 .as_ref()
                 .and_then(|_| jsclasses::index_columns(&body));
             let tail_page = columns.is_some_and(|c| c.2 > 0);
-            let first_page = page_column.filter(|_| !equation && !tail_page);
+            let first_page = page_column.as_deref().filter(|_| !equation && !tail_page);
             let width = 2
                 + usize::from(first_page.is_some())
                 + usize::from(n == 4)
@@ -7577,11 +7623,8 @@ impl Document {
                     self.paragraph();
                 }
             }
-            if let Some(prefix) = first_page {
-                if prefix {
-                    self.text.push_str("p.");
-                }
-                self.reference(args[0], true);
+            if let Some(template) = first_page {
+                self.index_page(template, args[0])?;
                 self.index_separator(fields);
             }
             self.field_link(&body, "$#2$", args[0], args[1], |doc| {
@@ -7600,10 +7643,7 @@ impl Document {
             }
             if tail_page {
                 self.index_separator(fields);
-                if page_column == Some(true) {
-                    self.text.push_str("p.");
-                }
-                self.reference(args[0], true);
+                self.index_page(page_column.as_deref().unwrap_or(""), args[0])?;
             } else if equation || numbered && page_column.is_none() {
                 let key = format!("{}{}", if equation { "eq:" } else { "" }, args[0]);
                 self.index_separator(fields);
@@ -7611,12 +7651,9 @@ impl Document {
                     self.emit(r"\paren_ref");
                 }
                 self.reference(&key, false);
-                if let Some(prefix) = page_column {
+                if let Some(template) = page_column {
                     self.index_separator(fields);
-                    if prefix {
-                        self.text.push_str("p.");
-                    }
-                    self.reference(&key, true);
+                    self.index_page(&template, &key)?;
                 }
             }
             if fields {

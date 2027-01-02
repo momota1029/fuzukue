@@ -31,6 +31,7 @@ pub(super) struct Japanese {
     pub columns: bool,
     pub secnumdepth: i8,
     document_equations: bool,
+    pub(super) mathtools: bool,
     pub abstract_name: String,
     pub reference_name: String,
     pub paragraph_mark: String,
@@ -1219,6 +1220,7 @@ impl Japanese {
         let mag = if xe || lua_engine || nomag { 1. } else { ratio };
         let em = 10. * ratio * PT;
         let mut lmodern = false;
+        let mut mathtools = false;
         let mut xurl = false;
         let mut cjk = false;
         let mut fontspec = false;
@@ -1235,6 +1237,7 @@ impl Japanese {
                             for package in names.split(',').map(str::trim) {
                                 match package {
                                     "lmodern" => lmodern = true,
+                                    "mathtools" => mathtools = true,
                                     "xurl" => xurl = true,
                                     "xeCJK" => cjk = true,
                                     "luatexja" | "luatexja-preset" | "CJK" | "CJKutf8"
@@ -1954,6 +1957,7 @@ impl Japanese {
             columns,
             secnumdepth,
             document_equations: class == Class::Article && !section_equations,
+            mathtools: mathtools && super::layout::mathtools_braces(s, body),
             abstract_name,
             reference_name,
             paragraph_mark,
@@ -2301,10 +2305,10 @@ impl Japanese {
     /// annotations, and still renders the ordinary page, headings and rule.
     #[cfg(test)]
     pub fn writer(&self, map: &serde_json::Value) -> String {
-        self.writer_for(map, false)
+        self.writer_for(map, false, self.mathtools)
     }
 
-    pub(super) fn supports_statement_counters(&self) -> bool {
+    pub(super) fn is_jsclass(&self) -> bool {
         matches!(self.writer.as_str(), "jsarticle" | "jsbook" | "jsreport")
     }
 
@@ -2314,8 +2318,16 @@ impl Japanese {
         self.args.push(format!(r#"equations="{series}""#));
     }
 
-    pub(super) fn writer_for(&self, map: &serde_json::Value, kernel_accents: bool) -> String {
+    pub(super) fn writer_for(
+        &self,
+        map: &serde_json::Value,
+        kernel_accents: bool,
+        mathtools: bool,
+    ) -> String {
         let mut args = self.args.clone();
+        if self.is_jsclass() && mathtools {
+            args.push("mathtools=true".into());
+        }
         if kernel_accents
             && matches!(
                 self.writer.as_str(),

@@ -7,6 +7,14 @@ mod accents;
 mod ams;
 pub(super) use ams::optical;
 
+// A loaded mathtools package changes both ordinary braces unless the
+// document restores the pair. Include macros defined in the clean preamble.
+pub(super) fn mathtools_braces(clean: &str, body: &str) -> bool {
+    let braces = |source: &str| source.contains(r"\underbrace") || source.contains(r"\overbrace");
+    super::brace_restorations(clean).is_none()
+        && (braces(clean) || (braces(body) && braces(&super::strip_comments(body))))
+}
+
 #[derive(Clone, Copy)]
 struct ArticleGrid {
     cols: usize,
@@ -781,12 +789,16 @@ impl Layout {
                 }
             }
         } else if let Some(js) = &self.js {
+            let mathtools = js.mathtools && accents::used_braces(old, map);
             for (pattern, insert) in [
                 (
                     "use std::mark::article::*",
                     "use std::mark::js::*".to_owned(),
                 ),
-                ("article(manuscript::get())", js.writer_for(map, kernel)),
+                (
+                    "article(manuscript::get())",
+                    js.writer_for(map, kernel, mathtools),
+                ),
             ] {
                 if let Some(start) = old.find(pattern) {
                     changes.push(Change {

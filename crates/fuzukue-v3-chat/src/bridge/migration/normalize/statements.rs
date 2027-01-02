@@ -351,7 +351,7 @@ impl Statements {
         if self.prefixes.is_empty() && self.equation_parent.is_none() {
             return false;
         }
-        let Some(js) = js.filter(|js| js.supports_statement_counters()) else {
+        let Some(js) = js.filter(|js| js.is_jsclass()) else {
             self.prefixes.clear();
             return false;
         };

@@ -231,13 +231,7 @@ pub(super) fn settings(
     if let Some(extra) = units.emergency_stretch(s).filter(|&v| v > 0.) {
         fields.push(format!("emergency_stretch={}", decimal(extra)));
     }
-    // The package also redefines ordinary LaTeX braces. Keep this
-    // distinction when a document or one of its macros uses them.
-    let braces = |source: &str| source.contains(r"\underbrace") || source.contains(r"\overbrace");
-    if mathtools
-        && super::super::super::syntax::brace_restorations(s).is_none()
-        && (braces(s) || (braces(body) && braces(&super::super::strip_comments(body))))
-    {
+    if mathtools && super::mathtools_braces(s, body) {
         fields.push("mathtools=true".to_owned());
     }
     if xurl {
