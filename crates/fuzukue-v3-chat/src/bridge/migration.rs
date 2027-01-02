@@ -5191,7 +5191,7 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
 \[ A \xRightarrow{\ \eta^1\ } B \xLeftarrow[\beta]{n} C \xLeftrightarrow{f} D \xleftrightarrow[j]{i} E \]
 \[ \mathcal S_\rhd \nsim b \nsimeq c \napprox d \not< e \not > f \nprec g \nsucc h \not \succeq i \]
 \[ a \not\parallel b \not\mid c \not\leq d \not\geq e \not\subseteq f \not\supseteq g \]
-\[ A \not\Longrightarrow B \not \Longleftarrow C \not\Longleftrightarrow D \]
+\[ A \not\rightarrow B \not\Rightarrow C \not \Leftarrow D \not\Leftrightarrow E \]
 {\bf 13} (2026)
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
@@ -5206,6 +5206,7 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
                 r#"d_("距離")"#,
                 "tilde.equiv.not",
                 "prec.curly.eq.not",
+                "arrow.r.not",
                 "arrow.r.double.not",
                 "arrow.l.double.not",
                 "arrow.l.r.double.not",
@@ -5226,6 +5227,68 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
                 "arrow.l.r.long",
                 r#"equations="document""#,
                 "$$:eq_test",
+            ],
+        )
+    }
+
+    #[test]
+    fn math_hspace_preserves_literal_widths_including_wide_alignment_offsets() -> Result<()> {
+        let input = r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+$x\hspace{2pt}y\hspace{-0.25em}z$
+\begin{align*}
+a &= b \\
+  &\hspace{38mm}\le C
+\end{align*}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.text.contains(r"\hspace{38mm}\le"));
+        assert!(!doc.notes.iter().any(|n| n.contains(r"\hspace")));
+        verify_layout_fixture(input, &["hspace(38mm)", "hspace(2pt)", "hspace(-0.25em)"])
+    }
+
+    #[test]
+    fn unsupported_math_hspace_keeps_the_formula_and_a_review_note() -> Result<()> {
+        let input = r"\documentclass{article}
+\begin{document}
+$x\hspace{\linewidth}+\hspace*{1em}y\hspace{351mm}=\hspace{1pt plus 2pt}z$
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.text.contains("x+y=z"));
+        for skip in [
+            r"\hspace{\linewidth}",
+            r"\hspace*{1em}",
+            r"\hspace{351mm}",
+            r"\hspace{1pt plus 2pt}",
+        ] {
+            assert!(doc.notes.iter().any(|n| n.contains(skip)), "{skip}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn negated_long_arrows_keep_their_direction_length_and_weight() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath,amssymb}
+\begin{document}
+\[ A \not\longrightarrow B \not \longleftarrow C \not\longleftrightarrow D \]
+\[ A \not\Longrightarrow B \not \Longleftarrow C \not\Longleftrightarrow D \]
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert_eq!(doc.text.matches(r"\not\long").count(), 2);
+        assert_eq!(doc.text.matches(r"\not\Long").count(), 2);
+        assert!(doc.text.contains(r"\not \longleftarrow"));
+        assert!(doc.text.contains(r"\not \Longleftarrow"));
+        verify_layout_fixture(
+            input,
+            &[
+                "arrow.r.long.not",
+                "arrow.l.long.not",
+                "arrow.l.r.long.not",
+                "arrow.r.double.long.not",
+                "arrow.l.double.long.not",
+                "arrow.l.r.double.long.not",
             ],
         )
     }

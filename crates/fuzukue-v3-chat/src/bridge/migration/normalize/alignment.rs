@@ -430,9 +430,11 @@ impl<'a> ArrayColumns<'a> {
     }
 }
 
-pub(super) fn array_gap(s: &str) -> Option<String> {
+// Math lengths are literal TeX dimensions with at most three decimal
+// places. A horizontal skip can span a page, unlike a gap between rows.
+fn math_length(s: &str, limits: [f64; 3]) -> Option<(f64, &'static str)> {
     let s = s.trim();
-    for (unit, limit) in [("pt", 100.), ("mm", 35.), ("em", 10.)] {
+    for (unit, limit) in ["pt", "mm", "em"].into_iter().zip(limits) {
         if let Some(amount) = s.strip_suffix(unit) {
             let amount = amount.trim();
             if !amount
@@ -448,16 +450,26 @@ pub(super) fn array_gap(s: &str) -> Option<String> {
             if !n.is_finite() || n.abs() > limit || (n - rounded).abs() > 1e-8 {
                 return None;
             }
-            return Some(if n == 0. {
-                String::new()
-            } else if unit == "pt" {
-                rounded.to_string()
-            } else {
-                format!("{rounded}{unit}")
-            });
+            return Some((n, unit));
         }
     }
     None
+}
+
+pub(super) fn array_gap(s: &str) -> Option<String> {
+    let (n, unit) = math_length(s, [100., 35., 10.])?;
+    let rounded = (n * 1000.).round() / 1000.;
+    Some(if n == 0. {
+        String::new()
+    } else if unit == "pt" {
+        rounded.to_string()
+    } else {
+        format!("{rounded}{unit}")
+    })
+}
+
+pub(super) fn valid_hspace(s: &str) -> bool {
+    math_length(s, [1000., 350., 100.]).is_some()
 }
 
 impl<'a> Array<'a> {
@@ -620,6 +632,25 @@ impl Document {
         self.emit("}\n\n");
         self.paragraph();
         Ok(true)
+    }
+}
+
+#[test]
+fn math_hspace_accepts_wider_dimensions_than_rowgap() {
+    for width in ["38mm", "-350mm", "1000pt", "+100em"] {
+        assert!(valid_hspace(width), "{width}");
+        assert_eq!(array_gap(width), None);
+    }
+    for width in [
+        "1",
+        "2ex",
+        "-350.001mm",
+        "1001pt",
+        "101em",
+        "0.0001pt",
+        "1e1pt",
+    ] {
+        assert!(!valid_hspace(width), "{width}");
     }
 }
 

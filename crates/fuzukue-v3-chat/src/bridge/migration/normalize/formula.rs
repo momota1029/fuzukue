@@ -592,10 +592,12 @@ fn negated_relation(t: &str) -> Option<(&'static str, &str)> {
     let (name, tail) = command(t)?;
     let glyph = match name {
         "in" => r"\notin ",
-        "to" | "rightarrow" | "longrightarrow" => r"\nrightarrow ",
-        "Rightarrow" | "Longrightarrow" | "implies" => r"\nRightarrow ",
-        "Leftarrow" | "Longleftarrow" | "impliedby" => r"\nLeftarrow ",
-        "Leftrightarrow" | "Longleftrightarrow" | "iff" => r"\nLeftrightarrow ",
+        // Keep \not followed by a long arrow intact for Yuami. The
+        // precomposed negated arrows below have shorter shafts.
+        "to" | "rightarrow" => r"\nrightarrow ",
+        "Rightarrow" | "implies" => r"\nRightarrow ",
+        "Leftarrow" | "impliedby" => r"\nLeftarrow ",
+        "Leftrightarrow" | "iff" => r"\nLeftrightarrow ",
         "equiv" => r"\nequiv ",
         "cong" => r"\ncong ",
         "sim" => r"\nsim ",
@@ -2640,7 +2642,13 @@ impl Document {
                 "tag" | "hspace" if group(t.trim_start().trim_start_matches('*')).is_some() => {
                     let (v, a) = group(t.trim_start().trim_start_matches('*')).unwrap();
                     s = a;
-                    self.notes.insert(format!("式の設定: \\{cmd}{{{v}}}"));
+                    let starred = t.trim_start().starts_with('*');
+                    if cmd == "hspace" && !starred && alignment::valid_hspace(v) {
+                        self.text.push_str(&format!(r"\hspace{{{v}}}"));
+                    } else {
+                        let star = if starred { "*" } else { "" };
+                        self.notes.insert(format!(r"式の設定: \{cmd}{star}{{{v}}}"));
+                    }
                 }
                 "ref" if t.trim_start().strip_prefix('*').and_then(group).is_some() => {
                     let (key, tail) = group(&t.trim_start()[1..]).unwrap();

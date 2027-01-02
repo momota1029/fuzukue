@@ -405,6 +405,9 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 | `\operatorname*{ess\,sup}_m` | `$ limits("ess sup")_m $` |
 | `P\iff Q` | `$ P iff Q $` |
 | `P\implies Q`、`P\impliedby Q` | `$ P implies Q $`、`$ P impliedby Q $` |
+| `A\not\longrightarrow B` | `$ A arrow.r.long.not B $` |
+| `A\not\Longleftrightarrow B` | `$ A arrow.l.r.double.long.not B $` |
+| `x\hspace{38mm}y` | `$ x hspace(38mm) y $` |
 | `\textstyle a,b` | `$ inline(a comma b) $` |
 | `\#T` | `$ hash T $` |
 | `1,2,\dots`、`a+\dots+b` | `$ 1,2,dots $`、`$ a+dots+b $` |
@@ -420,6 +423,10 @@ AMS 論文と `article`、和文の js 系クラスでは、数式の `:` は Te
 
 `iff`、`implies`、`impliedby` では、長い二重矢印の両側に 5mu ずつ空きを加えます。
 `\Longleftrightarrow` などの矢印には従来の `arrow.l.r.double.long` などを使います。
+長い矢印を否定するときは末尾に `.not` を付けます。左向きは `arrow.l.long.not`、
+二重の左向きは `arrow.l.double.long.not` です。TeX に戻しても長さと向きを保ちます。
+以前の移行で短い `arrow.r.not` になった箇所は、元の TeX が `\not\longrightarrow` なら `arrow.r.long.not` に変更します。
+
 `inline` の引数の中では、数式のコンマを `comma` と書くと、TeX に `,` で戻ります。
 通常の `$ a,b $`、本文書体の `$ a "," b $` もそのまま使えます。
 `hash` は定理の中でも立体の数式書体を使い、`"#"` は本文の書体を使います。
@@ -1294,6 +1301,10 @@ $$ split(x & =a; rowgap(-2); & =b) $$
 
 TeX ではそれぞれ `\\[0.4em]` と `\\[-2pt]` に戻ります。単位を省くと TeX ポイントです。
 `mm` も使えます。`aligned` と `gathered` は `split` と同じようにセミコロンで区切ります。
+
+数式の `hspace(38mm)` は横に 38 mm 空け、TeX に書き出すと `\hspace{38mm}` に戻ります。
+単位を明記し、絶対値が `350mm`、`1000pt`、`100em` までの長さを小数第 3 位まで指定できます。
+`\hspace{\linewidth}` のような変数を使う指定や星付きの `\hspace*` は、移行時の確認事項に残ります。
 
 手動の式番号は本文からも数式からも参照できます。通常の式番号は手動の番号を飛ばして進みます。
 
