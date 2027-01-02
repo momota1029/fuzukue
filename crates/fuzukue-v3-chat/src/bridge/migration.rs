@@ -1415,6 +1415,26 @@ English
     }
 
     #[test]
+    fn standalone_inline_math_stays_in_its_paragraph_next_to_a_display() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{amsmath}
+\begin{document}
+$x_i$
+
+\(y_j\)
+
+\[ \int_a^b f(x)\,dx = I \]
+\end{document}",
+            &[
+                r"\in_text[$ x_i $]",
+                r"\in_text[$ y_j $]",
+                "$$ integral_a^b",
+            ],
+        )
+    }
+
+    #[test]
     fn smallmatrix_keeps_its_own_metrics_and_outer_fences() -> Result<()> {
         for class in ["{amsart}", "[uplatex,dvipdfmx]{jsarticle}"] {
             let input = format!("\\documentclass{class}\n")
@@ -6456,8 +6476,8 @@ And {\footnotesize \(u
 \end{document}",
             &[
                 "lr(frac(d,d t)f(t) |)_(t=0)",
-                "lr(abs(x)+y |)_0^T",
-                "x|_0+abs(z)",
+                "lr(lr(| x |)+y |)_0^T",
+                "x|_0+lr(| z |)",
                 "lr(frac(a,b) |)_0^1",
                 "lr(lr(y |)_a |)_b^c",
                 "a,wide lr(x |)_0",
