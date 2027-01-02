@@ -5371,6 +5371,29 @@ x=y
     }
 
     #[test]
+    fn styled_math_references_in_text_follow_the_macro_body() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,hyperref}
+\newcommand{\myref}[1]{\hyperref[#1]{\textsf{(\ref*{#1})}}}
+\newcommand{\jumpref}[1]{\hyperref[#1]{\textsf{(\ref*{#1})}}}
+\begin{document}
+\begin{equation}\label{eq:first}x=y\end{equation}
+\begin{equation}\label{eq:second}a=b\end{equation}
+\[a\xrightarrow{\text{式\myref{eq:first}から\jumpref{eq:second}まで}}b\]
+\[\text{別の式\eqref{eq:first}}\]
+\end{document}",
+            &[
+                r#"sans((\refnum("eq_first")))"#,
+                r#"sans((\refnum("eq_second")))"#,
+                r#"\eqnum("eq_first")"#,
+                r#""から""#,
+                r#""まで""#,
+            ],
+        )
+    }
+
+    #[test]
     fn custom_links_to_statements_and_equations_reuse_the_assigned_names() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

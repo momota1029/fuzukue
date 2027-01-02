@@ -1,6 +1,8 @@
 use super::*;
 mod labels;
 
+const SANS_REFERENCE: &str = r"\hyperref[#1]{\textsf{(\ref*{#1})}}";
+
 // Only lift a color that spans the entire formula. A change partway
 // through a sum must never tint its other terms or the following text.
 fn display_color(preamble: &str, body: &str) -> Option<([u8; 3], String)> {
@@ -1059,6 +1061,13 @@ impl Document {
         let token = self.mark(code);
         self.text.push_str(&format!("\\text{{{token}}}"));
     }
+    // A styled reference follows the local script size. An equation tag
+    // uses the document's tag font and size, even inside an arrow label.
+    fn sans_reference(&mut self, key: &str) {
+        let link = self.math_reference(key, false);
+        self.text
+            .push_str(&format!(r"\mathsf{{(\text{{{link}}})}}"));
+    }
     pub(super) fn math_text(&mut self, s: &str, depth: usize) -> Result<()> {
         self.formula_body(s, depth, MathContext::Sequence)
     }
@@ -1733,12 +1742,8 @@ impl Document {
                 }
                 if *n == 1 && short.contains(r"\hyperref[#1]") && group(t).is_some() {
                     let (key, tail) = group(t).unwrap();
-                    // A styled reference follows the local script size. An
-                    // equation tag uses the document's tag font and size.
-                    if short == r"\hyperref[#1]{\textsf{(\ref*{#1})}}" {
-                        let link = self.math_reference(key, false);
-                        self.text
-                            .push_str(&format!(r"\mathsf{{(\text{{{link}}})}}"));
+                    if short == SANS_REFERENCE {
+                        self.sans_reference(key);
                     } else {
                         let parens = short.contains(r"(\ref") || short.contains(r"\eqref");
                         let link = self.math_reference(key, parens);

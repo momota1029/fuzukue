@@ -188,6 +188,18 @@ impl Document {
                     body = tail;
                     continue;
                 }
+                if let Some((1, template)) = self.macros.get(cmd) {
+                    if !self.defaults.contains_key(cmd)
+                        && template.split_whitespace().collect::<String>() == SANS_REFERENCE
+                    {
+                        if let Some((key, tail)) = group(t) {
+                            flush(&mut self.text, &mut label);
+                            self.sans_reference(key);
+                            body = tail;
+                            continue;
+                        }
+                    }
+                }
                 if cmd == "urilink" {
                     if let Some((url, key, caption, after)) = link(t) {
                         // A workbook may live on another computer. Keep its
