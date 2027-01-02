@@ -731,6 +731,22 @@ fn binary_operators_keep_their_nucleus_during_normalization() -> Result<()> {
 }
 
 #[test]
+fn empty_atom_before_an_alignment_tab_retains_relation_glue() -> Result<()> {
+    for (formula, count) in [
+        (r"\begin{aligned}a={}&b\\&+c\end{aligned}", 1),
+        (r"\begin{split}a= {} &b\\&+c\end{split}", 1),
+        (r"\begin{aligned}a=&b\\c&=d\end{aligned}", 0),
+        (r"a={}b", 0),
+        (r"\begin{aligned}a{}&=b\end{aligned}", 0),
+    ] {
+        let mut doc = Document::default();
+        doc.math_text(formula, 0)?;
+        assert_eq!(doc.text.matches(r"\;").count(), count, "{formula}");
+    }
+    Ok(())
+}
+
+#[test]
 fn only_a_semicolon_in_an_exposed_row_position_needs_a_name() -> Result<()> {
     for (input, named) in [
         (r"a;b+\text{;}", 0),
@@ -1197,6 +1213,10 @@ impl Document {
             {
                 if t.starts_with(['^', '_']) {
                     self.atom(r#" "" "#);
+                } else if t.trim_start().starts_with('&') && self.text.trim_end().ends_with('=') {
+                    // In ={}& the empty Ord atom supplies the right-hand
+                    // thickmuskip before TeX boxes the alignment cell.
+                    self.text.push_str(r"\;");
                 } else if ends_word(&self.text) {
                     self.text.push(' ');
                 } else if self.text.ends_with(r"\text{") {
