@@ -4099,6 +4099,8 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
                 "size=11",
                 "sheetscale=1.095",
                 "margin=21.9",
+                "custom=true",
+                r#"display_breaks="tex""#,
                 r#"equations="document""#,
                 "$$:eq_a1",
             ],
@@ -5347,6 +5349,25 @@ $x\hspace{\linewidth}+\hspace*{1em}y\hspace{351mm}=\hspace{1pt plus 2pt}z$
         assert!(doc.text.contains(r"\csname other@label\endcsname{eq:two}"));
         assert!(doc.text.contains(r"\not\unknown"));
         Ok(())
+    }
+
+    #[test]
+    fn sans_reference_above_a_relation_keeps_the_local_math_size() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,hyperref}
+\newcommand{\stepref}[1]{\hyperref[#1]{\textsf{(\ref*{#1})}}}
+\begin{document}
+\begin{equation}\label{eq:step}
+x=y
+\end{equation}
+\[a\overset{\stepref{eq:step}}{\leq}b\qquad \eqref{eq:step}\]
+\end{document}",
+            &[
+                r#"overset(sans((\refnum("eq_step"))),<=)"#,
+                r#"\eqnum("eq_step")"#,
+            ],
+        )
     }
 
     #[test]
