@@ -17,6 +17,7 @@ V3_SHOT_REMOTE_ROOTS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-roots
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=reimport bash scripts/shot.sh --fuzukue-v3 /tmp/v3-reimport
 V3_SHOT_PAGES=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pages
+V3_SHOT_PAGES=method bash scripts/shot.sh --fuzukue-v3 /tmp/v3-method
 V3_SHOT_PAGES=settings bash scripts/shot.sh --fuzukue-v3 /tmp/v3-settings
 V3_SHOT_PAGES=advanced bash scripts/shot.sh --fuzukue-v3 /tmp/v3-advanced
 V3_SHOT_PAGES=article bash scripts/shot.sh --fuzukue-v3 /tmp/v3-article
@@ -45,6 +46,9 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 ビルド先は [worker-cargo.sh](../scripts/worker-cargo.sh) で共有します。
 ビルド済みの同じ版を繰り返し撮る場合は、`V3_SKIP_BUILD=1` を設定できます。
 別の場所にあるバイナリを使う場合は `V3SERVER` と `V3CLIENT` に実行ファイルのフルパスを指定します。
+
+`V3_SHOT_PAGES=method` はローカルのスライドの図形を Ctrl＋クリックして次のページに移り、
+Ctrl＋5 で Method を開きます。手順 B を選んで原稿に戻り、保存した本文が変わらないことを検査します。
 
 `V3_SHOT_PAGES=settings` は和文原稿で［文書設定］を開き、行分割、改ページ、
 欧文書体と分綴の変更を保存します。`settings-panel.png` と `settings-changed.png` で
@@ -165,7 +169,7 @@ V3_SHOT_MODELS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-models
 保存後に取り消して元の本文と紙面に戻ることを確認し、同じメニューから作図画面を開きます。
 ［確認］で調査の上限を選び（`book-workers.png`）、［本を生成］で模擬の 12 人全員の報告を照合します。
 `models-saved.png` では［本］の推敲で Fast と推論の強さ［高］を併用します。
-モデルを替えた後、両方の指定が解除されることも確認します。
+モデルを替えた後、両方の指定が解除されることと、応答速度を［自動］にしても条件が残ることを確認します（`models-auto.png`）。
 
 ### 応対役と Git 作業の分担
 

@@ -121,7 +121,7 @@ def mock(args, prompt, log):
 
 
 @contextmanager
-def server(binary, folder, cli):
+def server(binary, folder, cli, *, timeout=45):
     env = {"PATH": os.environ["PATH"], "HOME": str(folder), "LANG": "C.UTF-8"}
     cmd = [
         binary,
@@ -137,7 +137,7 @@ def server(binary, folder, cli):
     with subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env
     ) as proc:
-        timer = Timer(45, proc.kill)
+        timer = Timer(timeout, proc.kill)
         timer.start()
         try:
             line = proc.stdout.readline().decode().strip()

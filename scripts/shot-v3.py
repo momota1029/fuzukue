@@ -5189,27 +5189,27 @@ def exercise_models(addr, settings):
     time.sleep(5 * PACE)
     click(1237, 20)
     time.sleep(0.5)
-    click(458, 121)
+    click(503, 121)  # Model settings
     time.sleep(1.2 * PACE)
     shot("models-default", delay=1.)
-    model_y, rule_y = 344, 543
+    model_y, rule_y = 475, 669
     click(855, model_y)
-    click(380, model_y + 71)  # General
+    click(435, model_y + 66)  # General
     click(940, model_y)
     click(930, model_y + 69)  # Medium
-    click(953, 409)  # Add a rule
+    click(953, 541)  # Add a rule
     click(350, rule_y)
-    click(290, rule_y + 148)  # Book
+    click(339, rule_y + 143)  # Book
     click(575, rule_y)
     shot("models-task")
-    click(411, rule_y + 177)  # Revision
-    click(814, rule_y)
-    click(644, rule_y + 63)  # Editor
-    click(803, rule_y)  # Fast, independent of the reasoning level
+    click(448, 757)  # Revision (the menu fits above the bottom edge)
+    click(788, rule_y)
+    click(680, rule_y + 66)  # Editor
+    click(835, rule_y)  # Fast, independent of the reasoning level
     click(925, rule_y)
     shot("models-effort")
     click(899, rule_y + 92)  # High
-    click(980, 830)
+    click(1005, 830)
     expected = {
         "default": "model-general",
         "effort": "medium",
@@ -5230,7 +5230,7 @@ def exercise_models(addr, settings):
     shot("models-saved")
     click(740, rule_y)
     click(655, rule_y + 36)  # Changing the model resets effort and Fast.
-    click(979, 830)
+    click(1005, 830)
     rule = expected["rules"][0]
     rule.update(model="model-general")
     del rule["effort"], rule["fast"]
@@ -5238,7 +5238,15 @@ def exercise_models(addr, settings):
         lambda: settings(addr, op="model_preferences")["models"] == expected,
         "reset reasoning level and Fast",
     )
-    print("v3 model menus: task, model, effort and changing model passed")
+    click(382, 376)  # Automatic Fast
+    click(1005, 830)
+    wait(
+        lambda: settings(addr, op="model_preferences")["fast_mode"] == "auto",
+        "automatic Fast",
+    )
+    assert settings(addr, op="model_preferences")["models"] == expected
+    shot("models-auto")
+    print("v3 model menus: task, model, effort, changing model and automatic Fast passed")
 
 
 def exercise_chat(folder):
@@ -5449,6 +5457,26 @@ The endpoints have measure zero. The same formula holds for an open interval.
         header = (ROOT / "crates/fuzukue/src/v3/slides.yu").read_text().split("...", 1)[0]
         slides = [f"\\slide[スライド {i}]{{\nここは {i} 枚目の本文。\n}}" for i in (1, 2, 3)]
         (root / PAPER).write_text(header + "...\n\n" + "\n\n".join(slides) + "\n")
+    method = os.environ.get("V3_SHOT_PAGES") == "method"
+    if method:
+        header = (ROOT / "crates/fuzukue/src/v3/slides.yu").read_text().split("...", 1)[0]
+        sample = header + r"""...
+
+// step: A
+\slide[長方形の面積]{
+\place(x=72, y=110, shape="rect", fill="mint", width=180, height=100){底辺と高さ}
+
+\place(x=380, y=110, shape="round", width=180, height=100){\jump("example")[計算例へ]}
+}
+
+// step: B
+\slide[計算例]{
+\anchor("example")
+
+底辺が 3、高さが 4 なら、面積は 12。
+}
+"""
+        (root / PAPER).write_text(sample)
     if os.environ.get("V3_SHOT_DRAWING") in ("slides", "indent"):
         slide = (ROOT / "crates/fuzukue/src/v3/slides.yu").read_text()
         if os.environ["V3_SHOT_DRAWING"] == "indent":
@@ -5589,7 +5617,7 @@ The endpoints have measure zero. The same formula holds for an open interval.
     elif model_test:
         models = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))
         _, fake = models["fixture"](d)
-        primary = models["server"](os.environ["V3SERVER"], d, fake)
+        primary = models["server"](os.environ["V3SERVER"], d, fake, timeout=60 * PACE)
     else:
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys
@@ -5701,6 +5729,8 @@ The endpoints have measure zero. The same formula holds for an open interval.
         (docs / "読書メモ.txt").write_text("資料の覚え書き。")
         (docs / "参考文献.bib").write_text("")
         extras = ["--server", f"WSL={second[0]}:{second[1]}"] if second else []
+        if method:
+            extras.append("--local")
         if connections:
             extras = ["--remember-start", "demo"]
         if dock or mixed or keys is not None:
@@ -6542,6 +6572,29 @@ The endpoints have measure zero. The same formula holds for an open interval.
                 exercise_tex_sync(root, d / "local")
             elif locate:
                 exercise_locator(root / PAPER, d / "local")
+            elif method:
+                wait(first_project_frame, "rendered manuscript", timeout=90)
+                def first_slide():
+                    return bytes.fromhex("eaf4f3") in paper_pixels("80x18+366+315")
+
+                def second_slide():
+                    return bytes.fromhex("126759") in paper_pixels("5x40+58+220")
+
+                wait(first_slide, "two shapes on the first slide", timeout=60)
+                shot("slide-editor")
+                control_click(821, 362)
+                wait(second_slide, "Ctrl-click should select the second slide")
+                shot("slide-link")
+                assert not first_slide()
+                key("Control_L", "5", delay=1)
+                click(90, 144)
+                wait(lambda: bytes.fromhex("e2f1eb") in paper_pixels("64x10+110+140"),
+                     "Method should highlight step B")
+                shot("method")
+                click(100, 65)
+                wait(second_slide, "return to the second slide")
+                shot("returned")
+                assert (root / PAPER).read_text() == sample
             elif pages:
                 exercise_continuous(root / PAPER)
             elif book:
