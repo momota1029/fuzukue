@@ -879,6 +879,9 @@ impl Document {
     }
 
     pub(super) fn math_text_link(&mut self, cmd: &str, key: &str) -> String {
+        if cmd == "autoref" && !key.contains(',') && self.external_number(key, false).is_none() {
+            return self.math_number(key, super::numbering::MathLink::Auto);
+        }
         if !matches!(cmd, "cref" | "Cref" | "autoref") {
             return self.math_reference(key, matches!(cmd, "eqref" | "myref"));
         }

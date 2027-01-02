@@ -199,6 +199,7 @@ fn literal_math_tags_allow_only_plain_characters_and_small_atoms() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MathLink {
     Ref,
+    Auto,
     EqRef,
     Plain,
     TextRef,
@@ -211,6 +212,7 @@ impl MathLink {
     fn prefix(self) -> &'static str {
         match self {
             Self::Ref => r#"\refnum(""#,
+            Self::Auto => r#"\autoref(""#,
             Self::EqRef => r#"\eqnum(""#,
             Self::Plain => r#"\refnum_plain(""#,
             Self::TextRef => r#"\refnum(text=true, ""#,

@@ -71,6 +71,7 @@ impl Document {
             };
             for form in [
                 MathLink::Ref,
+                MathLink::Auto,
                 MathLink::EqRef,
                 MathLink::Plain,
                 MathLink::TextRef,
@@ -328,6 +329,19 @@ mod tests {
         let (out, count) = convert(&doc, &format!(r#""{custom}""#), json!([item]));
         assert_eq!(count, 1);
         assert_eq!(out, r#""Main section " \refnum("sec_a")"#);
+    }
+
+    #[test]
+    fn math_autoref_follows_the_target_instead_of_copying_its_title() {
+        let mut doc = Document::default();
+        let item = json!({"kind":"lemma","label":"lem:x","target":"lem_x"});
+        let named = doc.math_text_link("autoref", "lem:x");
+        let plain = doc.math_text_link("ref", "lem:x");
+        let input = format!(r#""{named}と{plain}""#);
+        let (out, count) = convert(&doc, &input, json!([item]));
+        assert_eq!(count, 2);
+        assert_eq!(out, r#"\autoref("lem_x") "と" \refnum("lem_x")"#);
+        assert_eq!(convert(&doc, &input, json!([item, item])), (input, 0));
     }
 
     #[test]

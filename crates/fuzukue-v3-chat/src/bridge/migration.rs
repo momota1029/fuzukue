@@ -5364,7 +5364,7 @@ x=y
 \[a\overset{\stepref{eq:step}}{\leq}b\qquad \eqref{eq:step}\]
 \end{document}",
             &[
-                r#"overset(sans((\refnum("eq_step"))),<=)"#,
+                r#"overset(sans(\eqnum("eq_step")),<=)"#,
                 r#"\eqnum("eq_step")"#,
             ],
         )
@@ -5384,8 +5384,8 @@ x=y
 \[\text{別の式\eqref{eq:first}}\]
 \end{document}",
             &[
-                r#"sans((\refnum("eq_first")))"#,
-                r#"sans((\refnum("eq_second")))"#,
+                r#"sans(\eqnum("eq_first"))"#,
+                r#"sans(\eqnum("eq_second"))"#,
                 r#"\eqnum("eq_first")"#,
                 r#""から""#,
                 r#""まで""#,

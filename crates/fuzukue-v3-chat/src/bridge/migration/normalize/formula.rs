@@ -1125,12 +1125,11 @@ impl Document {
         let token = self.mark(code);
         self.text.push_str(&format!("\\text{{{token}}}"));
     }
-    // A styled reference follows the local script size. An equation tag
-    // uses the document's tag font and size, even inside an arrow label.
+    // Both parentheses belong to the linked text. Keep the local script
+    // size of the sans-serif label even above a relation or an arrow.
     fn sans_reference(&mut self, key: &str) {
-        let link = self.math_reference(key, false);
-        self.text
-            .push_str(&format!(r"\mathsf{{(\text{{{link}}})}}"));
+        let link = self.math_reference(key, true);
+        self.text.push_str(&format!(r"\mathsf{{\text{{{link}}}}}"));
     }
     pub(super) fn math_text(&mut self, s: &str, depth: usize) -> Result<()> {
         self.formula_body(s, depth, MathContext::Sequence)
