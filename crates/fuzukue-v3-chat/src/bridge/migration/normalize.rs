@@ -257,6 +257,28 @@ fn spaced_break(tail: &str, before_graphic: bool) -> Option<(String, &str)> {
     Some((code, rest))
 }
 
+// A bracketed title note can contain a measured break, but an arbitrary
+// pair of brackets in its text could close the Yumark argument early.
+fn inline_thanks(mut body: &str) -> bool {
+    if body.contains('$') || !inline_color_body(body, true) {
+        return false;
+    }
+    while let Some(i) = body.find(['\\', '[', ']']) {
+        let Some((name, tail)) = command(&body[i..]) else {
+            return false;
+        };
+        body = if name == "\\" && tail.trim_start().starts_with('[') {
+            let Some((_, rest)) = spaced_break(tail, false) else {
+                return false;
+            };
+            rest
+        } else {
+            tail
+        };
+    }
+    true
+}
+
 fn inline_color_body(mut body: &str, breaks: bool) -> bool {
     // Look at the entire control word. In particular, \partial and
     // \parallel inside inline math do not start a new paragraph.
@@ -292,6 +314,40 @@ fn after_paragraph(before: &str) -> bool {
             .filter(|c| *c == b'\n')
             .count()
             >= 2
+}
+
+#[test]
+fn ams_display_groups_restore_one_word_space_only_before_continuing_text() {
+    for (body, spaces) in [
+        ("{First. \\[x\\]}\nNext.", 1),
+        ("{\\small \\[x\\]}   Next.", 1),
+        ("{\\begin{equation}x\\end{equation}}\n\\emph{Next}.", 1),
+        ("\\[x\\]\nNext.", 0),
+        ("{\\[x\\]}Next.", 0),
+        ("{\\[x\\]}%\nNext.", 0),
+        ("{\\[x\\]}\n\nNext.", 0),
+        ("{\\[x\\]}\n\\[y\\]", 0),
+        (r"{\[x\]} {\[y\]}", 0),
+        (r"{\[x\]} {\small \[y\]}", 0),
+        ("{\\[x\\] tail.}\nNext.", 0),
+        (r"\[x\]\space{}Next.", 0),
+        (r"\[x\]\space Next.", 0),
+        (r"\[x\]{\space}Next.", 1),
+        (r"\[x\]{\space}{\space}Next.", 2),
+        (r"{\[x\]} {Next}.", 1),
+        (r"{\[x\]} \textsc{Next}.", 1),
+        (r"{\[x\]} \space{}Next.", 2),
+        (r"A\space B", 0),
+        (r"$x\ y$", 0),
+    ] {
+        let src = format!(r"\documentclass{{amsart}}\begin{{document}}{body}\end{{document}}");
+        let doc = Document::parse(&src, false).unwrap();
+        assert_eq!(
+            doc.markers.iter().filter(|m| *m == r"\space;").count(),
+            spaces,
+            "{body}"
+        );
+    }
 }
 
 #[test]
@@ -1699,6 +1755,52 @@ impl Document {
                 .is_some_and(|marker| marker.starts_with(r"\anchor("))
         })
     }
+    // A display ignores following spaces, but a closing brace ends
+    // that scan. In {\small \[x\]} Next, the resumed paragraph starts
+    // with one word space. Escape it so indentation cannot consume it.
+    fn after_ams_group<'s>(&mut self, body: &str, tail: &'s str) -> &'s str {
+        if self.layout.ams.is_none()
+            || !tail.starts_with([' ', '\t', '\n', '\r'])
+            || !body.ends_with([']', '}', '$'])
+            || !matches!(display_edges(body), Some((_, true)))
+        {
+            return tail;
+        }
+        let (new, next) = jsclasses::after_block(tail);
+        let mut rest = next;
+        let mut spaces = 1;
+        if !self.macros.contains_key("space") {
+            while let Some(("space", after)) = command(rest) {
+                let after = jsclasses::after_control_word(after);
+                rest = after.strip_prefix("{}").unwrap_or(after);
+                spaces += 1;
+            }
+        }
+        // A second display can have its own size group. A standalone
+        // space between the displays would create a spurious paragraph.
+        let mut first = group(rest).map_or(rest, |(inside, _)| inside.trim_start());
+        while let Some((name, body)) = command(first) {
+            if font(name).is_none() {
+                break;
+            }
+            first = body.trim_start();
+        }
+        if new
+            || !(jsclasses::continues_text(first)
+                || first == r"\space"
+                || matches!(
+                    command(first),
+                    Some(("textsc" | "textup" | "textnormal" | "LaTeX" | "TeX", _))
+                ))
+        {
+            return tail;
+        }
+        self.paragraph();
+        for _ in 0..spaces {
+            self.emit(r"\space;");
+        }
+        rest
+    }
     fn after_list_block(&mut self, rest: &str) {
         if (self.layout.js.is_some() || self.layout.ams.is_some())
             && jsclasses::continues_text(rest)
@@ -2570,6 +2672,20 @@ impl Document {
                     self.text.push('\n');
                 }
                 s = t;
+                // \ignorespaces expands a bare \space after a LaTeX
+                // display. The opening brace in {\space} stops it.
+                if track_paragraph
+                    && self.layout.ams.is_some()
+                    && l != "$$"
+                    && !self.macros.contains_key("space")
+                {
+                    while let (false, rest) = jsclasses::after_block(s) {
+                        let Some(("space", after)) = command(rest) else {
+                            break;
+                        };
+                        s = jsclasses::after_control_word(after);
+                    }
+                }
                 continue;
             }
             if s.starts_with('{') || (s.starts_with(r"\begingroup") && self.layout.ams.is_some()) {
@@ -2577,6 +2693,14 @@ impl Document {
                     .or_else(|| environments::color_group(s, &self.text[..self.preamble_end]))
                 {
                     let mut part = inside.trim();
+                    if part == r"\space"
+                        && !self.macros.contains_key("space")
+                        && (self.layout.ams.is_some() || self.layout.js.is_some())
+                    {
+                        self.emit(r"\space;");
+                        s = tail;
+                        continue;
+                    }
                     // BibTeX styles often put a declaration and a wrapped
                     // book title in the same group. End the face at the
                     // brace, before the comma and publication details.
@@ -2756,7 +2880,7 @@ impl Document {
                             self.paragraph();
                         }
                         self.restore_bindings();
-                        s = tail;
+                        s = self.after_ams_group(part, tail);
                         continue;
                     }
                     // A soft wrap in a plain slide caption is interword
@@ -3138,7 +3262,7 @@ impl Document {
                     {
                         self.paragraph();
                     }
-                    s = tail;
+                    s = self.after_ams_group(part, tail);
                     continue;
                 }
             }
@@ -6077,13 +6201,10 @@ impl Document {
                         if cmd == "thanks"
                             && !self.slides
                             && self.layout.js.is_some()
-                            && !body.contains(['$', '[', ']'])
-                            && !body.contains("\n\n")
-                            && !body.contains(r"\begin")
-                            && !body.trim().is_empty()
+                            && inline_thanks(body)
                         {
                             self.emit(r"\thanks[");
-                            self.render(&body.replace(r"\\", "　"), depth + 1)?;
+                            self.render(body, depth + 1)?;
                             self.emit("]");
                             s = tail;
                             continue;

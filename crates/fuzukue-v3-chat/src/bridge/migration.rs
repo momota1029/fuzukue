@@ -3768,9 +3768,9 @@ sec:b}.
         assert!(text.contains("Erdős と Świat"), "{text}");
         assert!(
             text.contains("Müller")
-                && text.contains("First　")
+                && text.contains("First")
                 && text.contains("Smith")
-                && text.contains("Second　Note")
+                && text.contains("Second")
                 && !text.contains("（First"),
             "{text}"
         );
@@ -3793,8 +3793,28 @@ sec:b}.
                 "Müller",
                 r#"\code("author@example.invalid")"#,
                 r"\authors:",
-                r"Müller\thanks[First　",
-                r"Smith\thanks[Second　Note]",
+                r#"Müller\thanks[First\newline()\code("author@example.invalid")]"#,
+                r"Smith\thanks[Second\newline()Note]",
+            ],
+        )
+    }
+
+    #[test]
+    fn author_note_breaks_keep_their_unit_and_leave_soft_wraps_alone() -> Result<()> {
+        let input = r"\documentclass{article}
+\title{Title}
+\author{A\thanks{First
+institute\\[.4ex]Contact} \and B\thanks{Second\\Office}}
+\date{}
+\begin{document}
+\maketitle
+Text.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"A\thanks[First institute\linebreak(unit="ex", 0.4)Contact]"#,
+                r"B\thanks[Second\newline()Office]",
             ],
         )
     }
@@ -5785,6 +5805,19 @@ Default again.
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn grouped_ams_display_and_explicit_space_survive_the_draft() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+First {\[x=y\]}
+Next.
+
+Again \[y=z\]
+{\space}Last.
+\end{document}";
+        verify_layout_fixture(input, &[r"\space;Next.", r"\space;Last."])
     }
 
     #[test]
