@@ -78,6 +78,7 @@ impl Images {
         scale: f32,
         [x, y, w, h]: [f32; 4],
         viewport: Option<([f32; 4], bool)>,
+        extra: Transform,
     ) -> Result<()> {
         let image = self.decoded.get(name).context("Missing decoded image")?;
         let (iw, ih) = (image.width() as f32, image.height() as f32);
@@ -100,7 +101,7 @@ impl Images {
                     &tiny_skia::PathBuilder::from_rect(rect),
                     tiny_skia::FillRule::Winding,
                     true,
-                    Transform::identity(),
+                    extra,
                 );
                 clip = Some(mask);
             }
@@ -122,7 +123,7 @@ impl Images {
                 quality: FilterQuality::Bilinear,
                 ..Default::default()
             },
-            transform,
+            transform.post_concat(extra),
             clip.as_ref(),
         );
         Ok(())

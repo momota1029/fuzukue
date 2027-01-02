@@ -473,6 +473,20 @@ impl Desk {
     pub(in crate::view::finder) fn display_columns(&self) -> &Columns {
         &self.navigator.dock.columns
     }
+    pub(crate) fn ribbon_pinned(&self) -> bool {
+        let d = &self.navigator.dock;
+        d.view_pin || d.pinned.is_some() || d.journal_open
+    }
+    pub(crate) fn ribbon_reference(&mut self, cx: &mut Cx) {
+        self.navigator.ribbon.reference ^= true;
+        if self.navigator.ribbon.reference {
+            self.navigator.dock.show(1)
+        }
+        cx.notify()
+    }
+    pub(crate) fn ribbon_searching(&self) -> bool {
+        self.navigator.dock.saved_list.is_some()
+    }
     pub(crate) fn columns_active(&self) -> bool {
         self.navigator.dock.active && !self.office.open
     }
@@ -684,6 +698,7 @@ impl Desk {
         d.undo_confirm = false;
     }
     pub(crate) fn open_comments(&mut self, cx: &mut Cx) {
+        self.navigator.ribbon.reference = true;
         self.inbox = "@comments".into();
         let d = &mut self.navigator.dock;
         d.show(1);

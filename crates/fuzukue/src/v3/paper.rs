@@ -3,6 +3,7 @@
 #[path = "paper"]
 mod layout {
     mod blocks;
+    pub(crate) mod board;
     mod canvas;
     mod ink;
     #[allow(dead_code)]
@@ -31,5 +32,5 @@ mod layout {
     pub use tone::{Raster, Tone};
 }
 
-pub(crate) use layout::{difference, original_offset, preview_offset, Trail};
+pub(crate) use layout::{board, difference, original_offset, preview_offset, Trail};
 pub use layout::{image_names, Action, Canvas, Page, Paper, Placement, Raster, Tone};

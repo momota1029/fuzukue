@@ -15,12 +15,22 @@ impl Desk {
             self.status = tr!("v3-show-busy").into();
             return;
         }
+        self.present_source(None, w, cx)
+    }
+    pub(super) fn present_source(&mut self, linked: Option<String>, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx)
+            || self.paper.read(cx).composing()
+            || self.remote && linked.is_some()
+        {
+            return;
+        }
+        let alternate = linked.is_some();
         let request = engine::Draw {
             width_px: Some(Image::Full(self.page).width()),
             tone: paper::Tone::Original,
             file: self.file.clone(),
-            source: text(&self.source, cx),
-            page: self.page,
+            source: linked.unwrap_or_else(|| text(&self.source, cx)),
+            page: if alternate { 0 } else { self.page },
             remote: self.remote,
             revision: self.known.source.clone(),
             inputs: if self.remote {
@@ -30,7 +40,23 @@ impl Desk {
             },
         };
         let mut renderer = Renderer::new(self.config.endpoint.connection());
-        let private = self.presenter_text(cx);
+        let mut private = if alternate {
+            HashMap::new()
+        } else {
+            self.presenter_text(cx)
+        };
+        if let Some((source, slides)) = self.paper.read(cx).notes_data(cx) {
+            for slide in slides {
+                if let Some(range) = slide.notes {
+                    let note = source[range].trim();
+                    if !note.is_empty() {
+                        for page in slide.first..=slide.last {
+                            private.entry(page).or_default().push(note.to_string());
+                        }
+                    }
+                }
+            }
+        }
         let session = cx.new(|cx| {
             cx.on_release(|s: &mut Session, cx| {
                 for (_, img) in s.frames.drain() {

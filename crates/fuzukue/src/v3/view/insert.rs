@@ -7,9 +7,11 @@ pub(super) const DRAWING: &str = "use std::mark::drawing::*";
 const PRINT: &str = "use std::mark::print::*";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Item {
+pub(super) enum Item {
     Slide,
     Text,
+    Formula,
+    Table,
     Image,
     Rect,
     Circle,
@@ -83,6 +85,11 @@ fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, Strin
             return (at, next);
         }
         Item::Text => tr!("v3-text-box").into(),
+        Item::Formula => "$ x = a + b $".to_owned(),
+        Item::Table => {
+            (start, out) = import_prefix(source, at, nl, PRINT);
+            r"\size(16)[\inline_box(width=75.0)[項目]\inline_box(width=75.0)[値]]".to_owned()
+        }
         Item::Rect | Item::Circle | Item::Line => {
             (start, out) = import_prefix(source, at, nl, DRAWING);
             shape(item)
@@ -235,7 +242,7 @@ impl Desk {
         }
         row
     }
-    fn insert(&mut self, item: Item, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn insert(&mut self, item: Item, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || !self.can_insert(cx) {
             return;
         }
@@ -255,6 +262,24 @@ impl Desk {
             self.insert_open = false;
             match item {
                 Item::Image => self.choose_image(ImageTarget::Body(body), source, w, cx),
+                Item::Text => self.apply_figure(
+                    body.edit(
+                        &source,
+                        r#"\drawing(18000, 4200, { text_at(pt(9000, 2100), "テキスト枠") })"#,
+                        DRAWING,
+                    ),
+                    w,
+                    cx,
+                ),
+                Item::Table => self.apply_figure(
+                    body.edit(
+                        &source,
+                        r"\inline_box(width=90.0)[項目]\inline_box(width=90.0)[値]",
+                        PRINT,
+                    ),
+                    w,
+                    cx,
+                ),
                 Item::Rect | Item::Circle | Item::Line => {
                     self.apply_figure(body.edit(&source, &shape(item), DRAWING), w, cx)
                 }

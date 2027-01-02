@@ -35,7 +35,8 @@ pub(crate) struct Navigator {
     ledger: Ledger,
     index: Arc<Index>,
     complete: Option<Arc<Index>>,
-    writing: bool,
+    pub(super) ribbon: super::ribbon::State,
+    pub(super) writing: bool,
     current: Option<usize>,
     origin: Option<usize>,
     pending: Option<Destination>,
@@ -80,6 +81,10 @@ impl Navigator {
     }
     pub fn clear_document(&mut self) {
         self.journal.clear_document();
+        if self.ribbon.kind == Some(true) {
+            self.writing = false
+        }
+        self.ribbon = Default::default();
         self.dock = Default::default();
         self.index = Default::default();
         self.complete = None;
@@ -276,6 +281,16 @@ impl Desk {
         }
     }
     pub(crate) fn install_navigation(&mut self, index: Arc<Index>, w: &mut Window, cx: &mut Cx) {
+        let slide = self.paper.read(cx).slides();
+        if self.navigator.ribbon.kind != Some(slide) {
+            if slide {
+                self.navigator.writing = true
+            } else if self.navigator.ribbon.kind == Some(true) {
+                self.navigator.writing = false
+            }
+            self.navigator.ribbon = super::ribbon::State::default();
+            self.navigator.ribbon.kind = Some(slide);
+        }
         self.refresh_dock_index(&index, cx);
         let nav = &mut self.navigator;
         if nav.index.revision != index.revision {
@@ -586,7 +601,7 @@ impl Desk {
             .bg(rgb(PAPER))
             .border_b_1()
             .border_color(rgb(LINE));
-        if active {
+        if active && !(nav.writing && self.paper.read(cx).slides()) {
             bar = bar.child(self.dock_toggle(0, cx));
         }
         for (write, title) in [(false, tr!("nav-read")), (true, tr!("nav-write"))] {
@@ -607,6 +622,9 @@ impl Desk {
             ));
         }
         let p = self.paper.read(cx);
+        if nav.writing && p.slides() {
+            return bar.child(self.slide_tabs(cx));
+        }
         let history_title = |site: Site| {
             nav.index
                 .reading_at(site)

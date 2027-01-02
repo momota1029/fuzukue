@@ -156,6 +156,7 @@ pub(super) struct Canvas {
     /// Snapped device pixels of the visible paper, when the host tracks them.
     pub(super) width_px: Option<u32>,
     glyphs: HashMap<u32, Glyph>,
+    pub(super) effects: Vec<super::board::Effect>,
     shown: Option<(u64, usize)>,
     marks: Vec<Mark>,
     map: Map,
@@ -338,7 +339,30 @@ impl Canvas {
         let mut paint = Paint::default();
         let mut turn = Transform::identity();
         let mut sheet = Transform::from_scale(scale, scale);
+        let effects = self
+            .effects
+            .iter()
+            .filter(|e| Some(e.page) == self.shown.map(|(_, i)| i))
+            .collect::<Vec<_>>();
         for item in &self.marks {
+            // Match only a validated direct, isolated panel. Do not change
+            // the display list, which remains the engine's splice baseline.
+            let origin = match *item {
+                Mark::Glyph(_, x, y, size, _) => Some((x, y - size * 0.33)),
+                Mark::Rule(_, x, y, _, _, _) | Mark::Stroke(_, x, y, _, _, _, _) => Some((x, y)),
+                Mark::Vector(ref v) => Some((v.1, v.2)),
+                Mark::Image(_, x, y, _, _, _, _) => Some((x, y)),
+                _ => None,
+            };
+            let effect = origin
+                .and_then(|(x, y)| effects.iter().find(|e| e.rect.contains(x as i32, y as i32)));
+            let extra = effect.map_or_else(Transform::identity, |e| {
+                Transform::from_rotate_at(
+                    e.angle,
+                    (e.rect.x as f32 + e.rect.w as f32 / 2.) * scale,
+                    (e.rect.y as f32 + e.rect.h as f32 / 2.) * scale,
+                )
+            });
             let color = match *item {
                 Mark::Turn(tag, x, y, angle) => {
                     ensure!(
@@ -351,17 +375,30 @@ impl Canvas {
                 }
                 Mark::Image(tag, x, y, width, height, ref name, viewport) => {
                     ensure!(tag == -4, "Unknown Yumark image command");
-                    images.paint(name, &mut paper, scale, [x, y, width, height], viewport)?;
+                    let viewport = effect
+                        .filter(|e| e.crop > 0.)
+                        .map(|e| ([e.crop; 4], false))
+                        .or(viewport);
+                    images.paint(
+                        name,
+                        &mut paper,
+                        scale,
+                        [x, y, width, height],
+                        viewport,
+                        extra,
+                    )?;
                     continue;
                 }
                 Mark::Vector(ref vector) => {
-                    vector.paint(&mut paper, &mut paint, scale, turn)?;
+                    vector.paint(&mut paper, &mut paint, scale, turn.post_concat(extra))?;
                     continue;
                 }
                 Mark::Glyph(_, _, _, _, c)
                 | Mark::Rule(_, _, _, _, _, c)
                 | Mark::Stroke(_, _, _, _, _, _, c) => c,
             };
+            let turn = turn.post_concat(extra);
+            let sheet = sheet.post_concat(extra);
             ink(&mut paint, color);
             match *item {
                 Mark::Glyph(id, x, y, size, _) => {

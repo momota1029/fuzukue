@@ -26,6 +26,8 @@ mod ime_tests;
 
 #[path = "format.rs"]
 mod format;
+#[path = "objects.rs"]
+mod objects;
 #[path = "palette.rs"]
 mod palette;
 #[path = "stack.rs"]
@@ -54,6 +56,7 @@ pub enum Action {
     /// Cancel a pending cursor reveal when the reader follows a link.
     FollowedLink,
     Comments,
+    Objects,
     Scrolled,
     Peek(usize, fuzukue_v3::PreviewSite, bool),
     Inspect(fuzukue_v3::PreviewSite, bool),
@@ -82,6 +85,7 @@ pub struct Paper {
     spelling: Option<spelling::Open>,
     marked: Option<Range<usize>>,
     advances: std::cell::OnceCell<[f32; 128]>,
+    board: objects::Board,
     drag: Option<Drag>,
     selecting: Option<stack::Selection>,
     // A first press can reveal markup and move the glyph under the pointer.
@@ -131,6 +135,10 @@ impl Paper {
             let key = &event.keystroke;
             let mods = key.modifiers;
             let _ = owner.update(cx, |this, cx| {
+                if this.board_key(key, w, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if !this.input.read(cx).focus_handle(cx).is_focused(w) {
                     return;
                 }
@@ -265,6 +273,7 @@ impl Paper {
             spelling: None,
             marked: None,
             advances: Default::default(),
+            board: Default::default(),
             drag: None,
             selecting: None,
             first_press: None,
@@ -288,6 +297,7 @@ impl Paper {
         }
     }
     pub fn focus_source(&mut self, cx: &mut Context<Self>) {
+        self.board.reset();
         self.stack.visit = None;
         self.stack.screen = None;
         self.cancel_turn(cx);
@@ -678,6 +688,7 @@ impl Paper {
     }
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.motion = Motion::default();
+        self.board = Default::default();
         self.stack.clear(cx);
         self.index = Default::default();
         self.scroll.set_offset(Default::default());
@@ -729,6 +740,7 @@ impl Paper {
             }
             navigation::relocate(&page.sites, head, site)
         });
+        self.board.install(&page);
         self.discard_page(window, cx);
         self.clicked = saved;
         self.spelling = reopened;
@@ -1076,6 +1088,9 @@ impl Paper {
             return;
         }
         let point = fraction(event.position, bounds);
+        if self.board_press(event, bounds, point, window, cx) {
+            return;
+        }
         if let Some(page) = &self.page {
             if self.follow_link(page.index, point, event, window, cx) {
                 return;
@@ -1180,6 +1195,10 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.board_track(bounds, pos, held, up, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.selecting.is_some() {
             self.track_selection(pos, held, up, window, cx);
             cx.stop_propagation();
@@ -1357,6 +1376,9 @@ impl Paper {
                     .size_full()
                     .object_fit(ObjectFit::Contain),
             );
+        if let Some(ops) = self.board_preview(page) {
+            sheet = sheet.child(ink::overlay(image.clone(), ops, tone));
+        }
         if !ops.is_empty() {
             sheet = sheet.child(ink::overlay(image, ops, tone));
         }
@@ -1430,6 +1452,12 @@ impl Paper {
                             }),
                     );
                 }
+            }
+        }
+        if self.writing && self.local.is_none() && page.features.place {
+            sheet = self.board_overlay(sheet, page, tone, cx);
+            if self.board.active() {
+                return sheet;
             }
         }
         let input = self.input.read(cx);

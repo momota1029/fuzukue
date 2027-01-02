@@ -18,11 +18,13 @@ mod comments;
 mod diagnostic;
 pub(crate) use diagnostic::PaperError;
 mod drawing;
+pub(crate) use drawing::fit_shape;
 mod github;
 mod insert;
 mod layout;
 mod page;
 mod presentation;
+mod ribbon;
 use crate::{appearance::rgb, rows::Rows};
 pub(crate) use comments::Comments;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -237,6 +239,7 @@ impl Desk {
                     {
                         this.language.complete()
                     }
+                    "g" if this.paper.read(cx).board_info().0 > 0 => return,
                     "g" if !this.dialogue()
                         && this.panes.paper()
                         && this.pages > 1
@@ -1569,17 +1572,36 @@ impl Desk {
             .overflow_y_scroll()
             .track_scroll(self.paper.read(cx).scroll_handle())
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
-            .items_center()
+            .when(
+                !self.editing_slides(cx) || self.navigator.ribbon.zoom == 0,
+                |d| d.items_center(),
+            )
             .bg(rgb(0xe9eeeb))
-            .px(px(26.))
-            .py_5();
+            .when(!self.editing_slides(cx), |d| d.px(px(26.)).py_5())
+            .when(self.editing_slides(cx), |d| d.p_3().overflow_x_scroll());
         if self.pages == 0 && self.layout_error.is_none() {
             canvas = canvas.child(div().pt_12().child(label(tr!("v3-typesetting"))));
         }
         canvas = canvas.child(
             div()
-                .w_full()
-                .max_w(px(900.))
+                .when(
+                    !self.editing_slides(cx) || self.navigator.ribbon.zoom == 0,
+                    |d| d.w_full(),
+                )
+                .when(
+                    self.editing_slides(cx) && self.navigator.ribbon.zoom > 0,
+                    |d| {
+                        d.w(px(self.sheet.0 * self.navigator.ribbon.zoom as f32 / 100.))
+                            .mx_auto()
+                    },
+                )
+                .max_w(px(if !self.editing_slides(cx) {
+                    900.
+                } else if self.navigator.ribbon.zoom == 0 {
+                    self.navigator.ribbon.fit_width
+                } else {
+                    self.sheet.0 * 2.2
+                }))
                 .flex_none()
                 .child(self.paper.clone()),
         );
@@ -1591,7 +1613,7 @@ impl Desk {
                     .min_w_0()
                     .min_h_0()
                     .h_full()
-                    .when(self.columns_active(), |d| {
+                    .when(self.columns_active() && !self.editing_slides(cx), |d| {
                         d.child(
                             h_flex()
                                 .w_full()
@@ -1602,8 +1624,18 @@ impl Desk {
                         )
                     })
                     .child(self.nav_bar(cx))
-                    .children(self.directions(false, cx))
-                    .child(self.dock_center(scroll::frame(canvas, handle).into_any_element(), cx)),
+                    .when(self.navigator.writing, |d| d.child(self.ribbon(cx)))
+                    .when(!self.editing_slides(cx), |d| {
+                        d.children(self.directions(false, cx))
+                    })
+                    .child(
+                        if self.editing_slides(cx) && self.navigator.ribbon.handout {
+                            self.handout(cx)
+                        } else {
+                            self.dock_center(scroll::frame(canvas, handle).into_any_element(), cx)
+                        },
+                    )
+                    .when(self.editing_slides(cx), |d| d.child(self.speaker_strip(cx))),
             )
         });
         self.with_diagnostics(panes, cx)
@@ -2450,14 +2482,19 @@ impl Desk {
                         s.open_drawing(None, w, cx)
                     }))
                 })
-                .when(self.panes.paper() && self.pages > 1, |d| {
-                    d.child(self.page_step(false, cx))
-                        .child(self.page_number(cx))
-                        .child(self.page_step(true, cx))
+                .when(
+                    self.panes.paper() && self.pages > 1 && !self.editing_slides(cx),
+                    |d| {
+                        d.child(self.page_step(false, cx))
+                            .child(self.page_number(cx))
+                            .child(self.page_step(true, cx))
+                    },
+                )
+                .when(insert && slides && !self.editing_slides(cx), |bar| {
+                    bar.child(self.insert_button(cx))
                 })
-                .when(insert && slides, |bar| bar.child(self.insert_button(cx)))
                 .when(self.tex.paired, |d| d.child(self.tex.button(cx)))
-                .when(slides, |d| {
+                .when(slides && !self.editing_slides(cx), |d| {
                     d.child(btn(
                         "slide-viewer",
                         tr!("v3-show-open"),
@@ -3269,7 +3306,39 @@ impl Render for Desk {
                     .child(self.composer(cx))
                 },
             );
-        let (left, right) = self.column_widths(docked, w);
+        let (mut left, mut right) = self.column_widths(docked, w);
+        let editing = self.editing_slides(cx)
+            && !self.dialogue()
+            && !self.special()
+            && self.review.is_none()
+            && self.conflicts.is_empty()
+            && self.archive.is_none()
+            && self.article.is_none()
+            && !self.office.open;
+        let strip = editing && !self.navigator.ribbon.library && !self.ribbon_searching();
+        let properties = editing && !self.navigator.ribbon.reference && !self.ribbon_pinned();
+        let wide = f32::from(w.viewport_size().width);
+        let available = f32::from(w.viewport_size().height)
+            - if self.navigator.ribbon.expanded {
+                430.
+            } else {
+                332.
+            };
+        self.navigator.ribbon.fit_width =
+            (available.max(160.) * self.sheet.0 / self.sheet.1.max(1.)).clamp(260., 2000.);
+        if strip {
+            left = if wide < 700. {
+                0.
+            } else if wide < 1000. {
+                132.
+            } else {
+                176.
+            }
+        }
+        if properties {
+            right = if wide < 1110. { 0. } else { 212. }
+        }
+
         v_flex()
             .id("v3-desk")
             .capture_any_mouse_down(cx.listener(|s, _, _, _| {
@@ -3312,7 +3381,9 @@ impl Render for Desk {
                         .w_full()
                         .relative()
                         .when(left > 0., |row| {
-                            row.child(if docked {
+                            row.child(if strip {
+                                self.thumb_strip(left, cx)
+                            } else if docked {
                                 self.dock_side(0, left, w, cx)
                             } else {
                                 self.rail(left, cx)
@@ -3320,14 +3391,18 @@ impl Render for Desk {
                         })
                         .child(center)
                         .when(right > 0., |row| {
-                            row.child(if docked {
+                            row.child(if properties {
+                                self.properties(right, cx)
+                            } else if docked {
                                 self.dock_side(1, right, w, cx)
                             } else {
                                 self.inbox(right, w, cx)
                             })
                         })
-                        .when(left > 0., |row| row.child(layout::handle(true, left, cx)))
-                        .when(right > 0., |row| {
+                        .when(left > 0. && !strip, |row| {
+                            row.child(layout::handle(true, left, cx))
+                        })
+                        .when(right > 0. && !properties, |row| {
                             row.child(layout::handle(false, right, cx))
                         })
                         .when(self.layout.dragging(), |d| d.child(layout::capture(cx)))

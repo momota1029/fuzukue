@@ -8,17 +8,17 @@ use std::ops::Range;
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Source {
-    command: Range<usize>,
+    pub(crate) command: Range<usize>,
     x: Option<Range<usize>>,
     y: Option<Range<usize>>,
 }
 
-pub(super) enum Hit {
+pub(in super::super) enum Hit {
     Open(Range<usize>),
     Move(Target),
 }
 
-pub(super) struct Target {
+pub(in super::super) struct Target {
     pub panel: usize,
     pub origin: Position,
     pub size: Position,
@@ -54,7 +54,13 @@ impl Source {
     pub(in super::super) fn movable(&self) -> bool {
         self.x.is_some() && self.y.is_some()
     }
-    fn resolve(&self, text: &str, panel: usize, origin: Position, size: Position) -> Option<Hit> {
+    pub(in super::super) fn resolve(
+        &self,
+        text: &str,
+        panel: usize,
+        origin: Position,
+        size: Position,
+    ) -> Option<Hit> {
         let offset = original_offset(text);
         let bytes = |r: &Range<usize>| Some(offset(r.start)?..offset(r.end)?);
         let command = bytes(&self.command)?;

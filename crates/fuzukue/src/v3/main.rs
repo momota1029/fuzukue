@@ -448,6 +448,7 @@ impl Desk {
                 return;
             }
             match event.clone() {
+                paper::Action::Objects => {}
                 paper::Action::Comments => this.open_comments(cx),
                 paper::Action::Scrolled => {
                     this.reading_scrolled();

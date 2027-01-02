@@ -1,5 +1,5 @@
 //! Only direct decimal coordinates are draggable.
-mod target;
+pub(super) mod target;
 pub(crate) use target::Source;
 
 use super::{
