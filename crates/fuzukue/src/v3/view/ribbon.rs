@@ -2,6 +2,7 @@
 //! derived from the composited page, never from the application or file name.
 use super::*;
 use crate::paper::board::{self, Command as Op, Patch};
+use board::formatting::{self as fmt, Change as F, Content};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::{
     component::{
@@ -13,6 +14,7 @@ use gpui_kit::{
 };
 use insert::Item;
 use std::sync::Arc;
+mod office;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -22,6 +24,9 @@ pub(super) struct State {
     pub reference: bool,
     pub zoom: u32,
     tab: usize,
+    layers: bool,
+    notes_export: bool,
+    cm: bool,
     chosen: Vec<usize>,
     folded: std::collections::BTreeSet<usize>,
     pub expanded: bool,
@@ -102,14 +107,30 @@ impl Desk {
                 s.navigator.ribbon.reference = false
             }))
         }
-        for (i, title) in ["ホーム", "挿入", "デザイン", "配置", "表示", "発表"]
-            .into_iter()
-            .enumerate()
-        {
+        let context = self.paper.read(cx).inspector(cx);
+        let mut names = vec![
+            "ホーム",
+            "挿入",
+            "デザイン",
+            "配置",
+            "表示",
+            "発表",
+            "ファイル",
+            "参照",
+        ];
+        if let Some((kind, ..)) = context {
+            names.push(kind)
+        }
+        let active = if self.navigator.ribbon.tab < names.len() {
+            self.navigator.ribbon.tab
+        } else {
+            0
+        };
+        for (i, title) in names.into_iter().enumerate() {
             d = d.child(btn(
                 &format!("ribbon-tab-{i}"),
                 title,
-                self.navigator.ribbon.tab == i,
+                active == i,
                 cx,
                 move |s, _, _| s.navigator.ribbon.tab = i,
             ));
@@ -150,7 +171,7 @@ impl Desk {
     pub(super) fn ribbon(&self, cx: &Cx) -> AnyElement {
         use Op::*;
         let p = self.paper.read(cx);
-        let (count, _, grid, snap) = p.board_info();
+        let (_, _, grid, snap) = p.board_info();
         let z = &self.navigator.ribbon;
         let mut d = row("author-tools")
             .child(self.undo_button(false, cx))
@@ -209,36 +230,113 @@ impl Desk {
                 .child(source)
                 .into_any_element();
         }
-        match z.tab {
+        let context = p.inspector(cx);
+        let tab = if z.tab == 8 && context.is_none() {
+            0
+        } else {
+            z.tab
+        };
+        let draw = tool(
+            "r-create-text",
+            if p.placing_text() {
+                "紙面をクリック／ドラッグ　Esc で中止"
+            } else {
+                "＋ 文字枠"
+            },
+            NewText,
+            p.placing_text(),
+            cx,
+        );
+        let format = |name: &'static str, op: F| action(name, Format(op));
+        let menu = |id: &'static str, name: &str, tab: usize| {
+            btn(id, name, false, cx, move |s, _, _| {
+                s.navigator.ribbon.tab = tab
+            })
+        };
+        let picker = |id: &'static str, name: &str, what| {
+            btn(id, name, false, cx, move |s, w, cx| {
+                s.value_dialog(what, w, cx)
+            })
+        };
+        let layers = btn(
+            "r-layers",
+            "選択ウィンドウ",
+            z.layers,
+            cx,
+            |s, _, _| {
+                s.navigator.ribbon.reference = false;
+                s.navigator.ribbon.layers ^= true;
+            },
+        );
+        match tab {
             0 => {
-                d = d
-                    .child(add("＋ 枠", Item::Text))
-                    .child(add("画像", Item::Image))
-                    .child(divider());
-                if count > 0 {
-                    d = d
-                        .child(action("編集", Edit))
-                        .child(action("小", Size(-1)))
-                        .child(action("大", Size(1)))
-                        .child(action("B", Style("strong")))
-                        .child(action("I", Style("textit")))
-                        .child(action("U", Style("underline")))
-                        .child(action("複製", Duplicate))
-                        .child(action("削除", Delete))
-                        .child(action("コード", Source));
+                if let Some((kind, f, _, locked)) = context {
+                    if locked {
+                        return d
+                            .child(action("ロック解除", Lock))
+                            .child(layers)
+                            .into_any_element();
+                    }
+                    if kind == "接続線" || kind == "図の書式" || kind == "図形の書式" {
+                        d = d
+                            .child(menu("r-ctx", kind, 8))
+                            .child(action("編集", Edit))
+                            .child(action("複製", Duplicate))
+                            .child(action("削除", Delete))
+                            .child(layers)
+                            .child(draw);
+                    } else {
+                        d = d
+                            .child(menu("r-family", &format!("{}  ▾", f.family()), 10))
+                            .child(picker("r-pt", &format!("{} pt", f.pt), 0))
+                            .child(format("A−", F::Delta(-1)))
+                            .child(format("A＋", F::Delta(1)))
+                            .child(divider());
+                        for (title, k, active) in [
+                            ("B", "strong", f.bold),
+                            ("I", "textit", f.italic),
+                            ("U", "underline", f.under),
+                            ("S", "strike", f.strike),
+                        ] {
+                            d = d.child(tool(
+                                &format!("r-style-{title}"),
+                                title,
+                                Format(F::Toggle(k)),
+                                active,
+                                cx,
+                            ))
+                        }
+                        d = d
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .border_b_2()
+                                    .border_color(rgb(f.ink.unwrap_or(0x232f3a)))
+                                    .child(menu("r-palette", "文字色 ▾", 9)),
+                            )
+                            .child(menu("r-styles", "スタイル ▾", 2))
+                            .child(divider())
+                            .child(action("編集", Edit))
+                            .child(action("複製", Duplicate))
+                            .child(draw)
+                            .child(action("コード", Source));
+                    }
                 } else {
                     d = d
-                        .child(add("数式", Item::Formula))
-                        .child(self.table_button(cx))
-                        .child(divider())
+                        .child(draw)
                         .child(add("＋ スライド", Item::Slide))
+                        .child(menu("r-layouts", "レイアウト ▾", 11))
+                        .child(divider())
+                        .child(self.table_button(cx))
+                        .child(add("画像", Item::Image))
+                        .child(add("数式", Item::Formula))
                         .child(action("全選択", All))
-                        .child(source);
+                        .child(layers);
                 }
             }
             1 => {
+                d = d.child(draw);
                 for (name, item) in [
-                    ("テキスト枠", Item::Text),
                     ("画像", Item::Image),
                     ("数式", Item::Formula),
                     ("表の行", Item::Table),
@@ -259,28 +357,207 @@ impl Desk {
             }
             2 => {
                 d = d
-                    .child(label("文字"))
-                    .child(action("標準", Style("textnormal")))
-                    .child(action("ゴシック", Style("sans_serif")))
-                    .child(action("太字", Style("strong")))
-                    .child(action("下線", Style("underline")))
+                    .child(btn("r-master", "マスター", false, cx, |s, w, cx| {
+                        s.master(w, cx)
+                    }))
+                    .child(menu("r-layout", "レイアウト", 11))
+                    .child(btn("r-theme", "共通配色", false, cx, |s, w, cx| {
+                        s.theme_dialog(w, cx)
+                    }))
                     .child(divider());
-                for (name, st) in [
-                    ("墨", "textcolor(35,47,58)"),
-                    ("藍", "textcolor(23,55,85)"),
-                    ("緑", "textcolor(0,102,102)"),
-                    ("朱", "textcolor(164,58,27)"),
-                    ("背景", "colorbox((239,245,243))"),
-                ] {
-                    d = d.child(action(name, Style(st)));
+                for (i, (name, pt, ..)) in fmt::ROLES.iter().enumerate() {
+                    d = d.child(tool(
+                        &format!("role{i}"),
+                        &format!("{name} {pt}"),
+                        Format(F::Role(i)),
+                        false,
+                        cx,
+                    ))
                 }
-                d = d.child(divider()).child(btn(
-                    "r-theme",
-                    "共通配色",
-                    false,
-                    cx,
-                    |s, w, cx| s.theme_dialog(w, cx),
+            }
+            6 => {
+                d = d
+                    .child(btn(
+                        "r-pptx",
+                        "PowerPoint 書き出し…",
+                        true,
+                        cx,
+                        |s, w, cx| s.powerpoint(false, w, cx),
+                    ))
+                    .child(btn(
+                        "r-pptx-notes",
+                        if self.navigator.ribbon.notes_export {
+                            "✓ ノートを含める"
+                        } else {
+                            "ノートなし"
+                        },
+                        self.navigator.ribbon.notes_export,
+                        cx,
+                        |s, _, _| {
+                            s.navigator.ribbon.notes_export = !s.navigator.ribbon.notes_export
+                        },
+                    ))
+                    .child(btn(
+                        "r-open-pptx",
+                        "PPTX から別稿を作成…",
+                        false,
+                        cx,
+                        |s, w, cx| s.powerpoint(true, w, cx),
+                    ))
+                    .child(divider())
+                    .child(source);
+                for (name, kind) in [("PDF", "pdf"), ("TeX", "tex"), ("TeX 一式", "zip")] {
+                    d = d.child(btn(
+                        &format!("r-export-{kind}"),
+                        name,
+                        false,
+                        cx,
+                        move |s, w, cx| s.export(kind, w, cx),
+                    ))
+                }
+            }
+            7 => {
+                d = d
+                    .child(btn(
+                        "r-add-link",
+                        "原著へのリンク",
+                        false,
+                        cx,
+                        |s, w, cx| s.link_dialog(w, cx),
+                    ))
+                    .child(btn(
+                        "r-library-links",
+                        "資料・コメント",
+                        z.reference,
+                        cx,
+                        |s, _, cx| s.ribbon_reference(cx),
+                    ))
+                    .child(source)
+            }
+            8 => {
+                match context.as_ref().map(|v| v.0) {
+                    Some("接続線") => {
+                        d = d
+                            .child(action("矢印 →", Wire(1)))
+                            .child(action("抑制 ⊣", Wire(2)))
+                            .child(action("破線", Wire(3)))
+                    }
+                    Some("図の書式") => {
+                        d = d
+                            .child(action("トリミング ＋", Crop(5)))
+                            .child(action("−", Crop(-5)))
+                            .child(action("左回転", Rotate(-15)))
+                            .child(action("右回転", Rotate(15)))
+                    }
+                    Some("テーブル") => {
+                        d = d
+                            .child(action("列幅 −", Column(-4)))
+                            .child(action("列幅 ＋", Column(4)))
+                            .child(menu("table-ink", "セル文字色", 9))
+                            .child(format("見出し", F::Toggle("strong")))
+                            .child(format("網掛け", F::Fill(0xf2f2f2)))
+                            .child(label("境界をドラッグで列幅変更"))
+                    }
+                    Some("文字の書式") => {
+                        d = d
+                            .child(action("文字に合わせる", Fit(1)))
+                            .child(action("幅を固定", Fit(2)))
+                            .child(action("枠を固定", Fit(3)))
+                            .child(format("左揃え", F::Justify("left")))
+                            .child(format("中央", F::Justify("center")))
+                            .child(format("右揃え", F::Justify("right")))
+                            .child(format("書式クリア", F::Clear))
+                    }
+                    _ => {
+                        d = d
+                            .child(action("編集", Edit))
+                            .child(action("ソース", Source))
+                    }
+                }
+                d = d
+                    .child(divider())
+                    .child(action("前面", Layer(true)))
+                    .child(action("背面", Layer(false)))
+                    .child(layers);
+            }
+            9 => {
+                d = d.child(label("テーマ")).gap(px(3.));
+                for (i, (_, c)) in fmt::COLORS
+                    .into_iter()
+                    .chain([("up", fmt::UP), ("down", fmt::DOWN), ("gray", 0x595959)])
+                    .enumerate()
+                {
+                    if i == 12 {
+                        d = d.child(divider()).child(label("↑ ↓"))
+                    }
+                    d = d.child(
+                        div()
+                            .id(("color", i))
+                            .flex_none()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(0xc8d3d0))
+                            .bg(rgb(c))
+                            .size(px(22.))
+                            .cursor_pointer()
+                            .hover(|d| d.border_2().border_color(rgb(INK)))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if s.can_insert(cx)
+                                    && s.paper
+                                        .update(cx, |p, cx| p.operate(Format(F::Ink(c)), w, cx))
+                                {
+                                    s.navigator.ribbon.tab = 0
+                                } else {
+                                    s.status = "先に文字枠かセルを選択してね。".into()
+                                }
+                                cx.notify()
+                            })),
+                    )
+                }
+                d = d.child(picker("r-custom", "HEX / RGB…", 1)).child(picker(
+                    "r-fill",
+                    "背景色…",
+                    2,
                 ));
+            }
+            10 => {
+                d = d
+                    .child(format("ゴシック", F::Family(true)))
+                    .child(format("明朝", F::Family(false)))
+                    .child(format("太字", F::Toggle("strong")))
+                    .child(divider());
+                for n in [11, 13, 16, 17, 18, 20, 22, 24, 26, 30, 32, 36] {
+                    d = d.child(tool(
+                        &format!("r-size{n}"),
+                        &n.to_string(),
+                        Format(F::Point(n)),
+                        false,
+                        cx,
+                    ))
+                }
+            }
+            11 => {
+                for (i, name) in [
+                    "表紙",
+                    "タイトルと本文",
+                    "比較",
+                    "作用機序",
+                    "DEG 照合",
+                    "考察",
+                    "原著紹介",
+                    "白紙",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    d = d.child(btn(
+                        &format!("r-layout{i}"),
+                        name,
+                        false,
+                        cx,
+                        move |s, w, cx| s.add_layout(i, w, cx),
+                    ))
+                }
             }
             3 => {
                 for (name, op) in [
@@ -305,6 +582,7 @@ impl Desk {
             }
             4 => {
                 d = d
+                    .child(layers)
                     .child(tool("r-grid", "グリッド", Grid, grid, cx))
                     .child(tool("r-snap", "吸着", Snap, snap, cx))
                     .child(btn(
@@ -1023,11 +1301,96 @@ impl Desk {
                     .map(|(name, cmd)| tool(&format!("prop-{name}"), name, cmd, false, cx)),
             )
         };
-        if let Some(r) = bounds {
+        if self.navigator.ribbon.layers {
             col = col
-                .child(section(&format!("選択中　{count} 個")))
-                .child(label(format!("X  {}    Y  {}    pt", r.x, r.y)))
-                .child(label(format!("幅  {}    高さ  {}", r.w, r.h)))
+                .child(section("選択ウィンドウ"))
+                .child(label("手前から順に表示"));
+            for (i, name, picked, locked) in p.layers(cx) {
+                col = col.child(
+                    h_flex()
+                        .w_full()
+                        .flex_none()
+                        .rounded_sm()
+                        .when(picked, |v| v.bg(rgb(SOFT)))
+                        .child(
+                            label(format!(
+                                "{}  {}",
+                                if locked {
+                                    "●".to_owned()
+                                } else {
+                                    (i + 1).to_string()
+                                },
+                                name
+                            ))
+                            .truncate()
+                            .flex_1()
+                            .min_w_0()
+                            .id(("layer", i))
+                            .py_2()
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    s.paper.update(cx, |p, cx| p.operate(Select(i), w, cx));
+                                    cx.notify()
+                                },
+                            )),
+                        ),
+                );
+            }
+            col = col
+                .child(tools(vec![
+                    ("ロック／解除", Lock),
+                    ("前面", Layer(true)),
+                    ("背面", Layer(false)),
+                ]))
+                .child(btn(
+                    "r-back-prop",
+                    "書式に戻る",
+                    true,
+                    cx,
+                    |s, _, _| s.navigator.ribbon.layers = false,
+                ));
+        } else if let Some(r) = bounds {
+            col = col
+                .child(section(&format!(
+                    "{}　{count} 個",
+                    p.inspector(cx).map(|v| v.0).unwrap_or("選択中")
+                )))
+                .child(btn(
+                    "r-unit",
+                    if self.navigator.ribbon.cm {
+                        "寸法　cm ▾"
+                    } else {
+                        "寸法　pt ▾"
+                    },
+                    false,
+                    cx,
+                    |s, _, _| s.navigator.ribbon.cm ^= true,
+                ))
+                .child(btn(
+                    "r-bounds",
+                    if self.navigator.ribbon.cm {
+                        format!(
+                            "幅 {:.2}　高さ {:.2}",
+                            r.w as f32 * 2.54 / 72.,
+                            r.h as f32 * 2.54 / 72.
+                        )
+                    } else {
+                        format!("幅 {}　高さ {}", r.w, r.h)
+                    },
+                    false,
+                    cx,
+                    move |s, w, cx| s.geometry(r, w, cx),
+                ))
+                .child(label(if self.navigator.ribbon.cm {
+                    format!(
+                        "X {:.2}　Y {:.2}",
+                        r.x as f32 * 2.54 / 72.,
+                        r.y as f32 * 2.54 / 72.
+                    )
+                } else {
+                    format!("X {}　Y {}", r.x, r.y)
+                }))
                 .child(tools(vec![
                     ("編集", Edit),
                     ("複製", Duplicate),
@@ -1052,6 +1415,53 @@ impl Desk {
                     ("まとめる", Group(true)),
                     ("解除", Group(false)),
                 ]));
+            if let Some((kind, f, mode, locked)) = p.inspector(cx) {
+                col = col.child(tool(
+                    "p-lock",
+                    if locked {
+                        "ロック解除"
+                    } else {
+                        "ロック"
+                    },
+                    Lock,
+                    locked,
+                    cx,
+                ));
+                if kind == "文字の書式" || kind == "テーブル" {
+                    col = col
+                        .child(line())
+                        .child(section(&format!("{}　{} pt", f.family(), f.pt)))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .size(px(15.))
+                                        .rounded_sm()
+                                        .bg(rgb(f.ink.unwrap_or(0x232f3a))),
+                                )
+                                .child(btn(
+                                    "p-ink",
+                                    format!("#{:06X}", f.ink.unwrap_or(0x232f3a)),
+                                    false,
+                                    cx,
+                                    |s, w, cx| s.value_dialog(1, w, cx),
+                                )),
+                        );
+                    if kind == "文字の書式" {
+                        for (m, name) in [
+                            (1, "文字に合わせる"),
+                            (2, "幅を固定・自動高さ"),
+                            (3, "枠を固定"),
+                        ] {
+                            col =
+                                col.child(tool(&format!("p-fit-{m}"), name, Fit(m), mode == m, cx))
+                        }
+                    } else {
+                        col = col.child(tools(vec![("列幅 −", Column(-4)), ("列幅 ＋", Column(4))]))
+                    }
+                }
+            }
             if let Some((img, angle, crop, rotate)) = p.selected_kind(cx) {
                 if rotate {
                     col = col
@@ -1104,7 +1514,11 @@ impl Desk {
                         .into_iter()
                         .map(|(k, i)| {
                             btn(&format!("p-{k}"), k, false, cx, move |s, w, cx| {
-                                s.insert(i, w, cx)
+                                if i == Item::Text {
+                                    s.paper.update(cx, |p, cx| p.operate(NewText, w, cx));
+                                } else {
+                                    s.insert(i, w, cx)
+                                }
                             })
                         }),
                     ),
@@ -1135,7 +1549,17 @@ impl Desk {
             .border_color(rgb(LINE))
             .child(
                 row("r-prop-tabs")
-                    .child(label("書式と配置").font_semibold())
+                    .child(btn(
+                        "r-list",
+                        if self.navigator.ribbon.layers {
+                            "‹ 書式"
+                        } else {
+                            "選択一覧"
+                        },
+                        self.navigator.ribbon.layers,
+                        cx,
+                        |s, _, _| s.navigator.ribbon.layers ^= true,
+                    ))
                     .child(div().flex_1())
                     .child(btn("r-resources", "資料 ›", false, cx, |s, _, cx| {
                         s.ribbon_reference(cx)
@@ -1287,4 +1711,133 @@ fn section_at(s: &str, at: usize) -> Option<(board::Span, String)> {
 }
 fn rgb_values(s: &str) -> bool {
     s.split(',').count() == 3 && s.split(',').all(|v| v.trim().parse::<u8>().is_ok())
+}
+
+impl Desk {
+    fn value_dialog(&mut self, what: usize, w: &mut Window, cx: &mut Cx) {
+        let paper = self.paper.read(cx);
+        let Some((_, f, ..)) = paper.inspector(cx) else {
+            return;
+        };
+        let Some(target) = paper.style_target(cx) else {
+            return;
+        };
+        let (name, initial) = match what {
+            0 => ("文字サイズ　6～96 pt", f.pt.to_string()),
+            1 => (
+                "文字色　#RRGGBB または R,G,B",
+                format!("#{:06X}", f.ink.unwrap_or(0x232f3a)),
+            ),
+            _ => (
+                "背景色　#RRGGBB または R,G,B",
+                format!("#{:06X}", f.fill.unwrap_or(0xf2f2f2)),
+            ),
+        };
+        self.prompt_patch(
+            name,
+            initial,
+            text(&self.source, cx).into(),
+            move |v| {
+                target(match what {
+                    0 => F::Point(v.trim().parse().ok()?),
+                    1 => F::Ink(fmt::color(v)?),
+                    _ => F::Fill(fmt::color(v)?),
+                })
+            },
+            w,
+            cx,
+        )
+    }
+    fn geometry(&mut self, r: board::BoxPt, w: &mut Window, cx: &mut Cx) {
+        let cm = self.navigator.ribbon.cm;
+        let unit = if cm { 72f32 / 2.54 } else { 1. };
+        let initial = [r.x, r.y, r.w, r.h]
+            .map(|n| format!("{:.2}", n as f32 / unit))
+            .join(", ");
+        let Some(plan) = self.paper.read(cx).geometry_target(cx) else {
+            return;
+        };
+        self.prompt_patch(
+            if cm {
+                "X, Y, 幅, 高さ （cm）"
+            } else {
+                "X, Y, 幅, 高さ （pt）"
+            },
+            initial,
+            text(&self.source, cx).into(),
+            move |v| {
+                let [x, y, w, h] = v
+                    .split(',')
+                    .map(|s| {
+                        s.trim()
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|x| x.is_finite() && *x >= 0. && *x <= 5000.)
+                            .map(|x| (x * unit).round() as i32)
+                    })
+                    .collect::<Option<Vec<_>>>()?
+                    .try_into()
+                    .ok()?;
+                if w < 4 || h < 4 {
+                    return None;
+                }
+                plan(board::BoxPt { x, y, w, h })
+            },
+            w,
+            cx,
+        )
+    }
+    fn master(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some((s, list)) = self.paper.read(cx).slide_data(cx) else {
+            return;
+        };
+        let Some(first) = list.first() else { return };
+        let title = &s[first.title.clone()];
+        let face = Content::parse(&s, title).face();
+        let pt = if title.contains("\\size(") {
+            face.pt
+        } else {
+            26
+        };
+        let initial = format!("{pt}\n#{:06X}", face.ink.unwrap_or(0x163652));
+        let doc = s.clone();
+        self.prompt_patch(
+            "タイトルマスター　1行目に pt、2行目に色。個別に変更した見出しは維持",
+            initial,
+            s,
+            move |v| {
+                let (size, ink) = v.split_once('\n')?;
+                let (size, ink) = (size.trim().parse::<i32>().ok()?, fmt::color(ink)?);
+                let mut edits = vec![];
+                for slide in &list {
+                    let t = &doc[slide.title.clone()];
+                    let f = Content::parse(&doc, t).face();
+                    if f.ink != face.ink || f.pt != face.pt {
+                        continue;
+                    }
+                    let value = fmt::change(&doc, t, None, F::Point(size), 656)?;
+                    edits.push((
+                        slide.title.clone(),
+                        fmt::change(&doc, &value, None, F::Ink(ink), 656)?,
+                    ));
+                }
+                edits.extend(board::import(&doc, "print"));
+                board::combine(&doc, edits)
+            },
+            w,
+            cx,
+        )
+    }
+    fn add_layout(&mut self, layout: usize, w: &mut Window, cx: &mut Cx) {
+        let Some((s, deck)) = self.paper.read(cx).slide_data(cx) else {
+            return;
+        };
+        let Some(slide) = deck.get(self.slide_index(cx)) else {
+            return;
+        };
+        if let Some(edit) = fmt::layout(&s, slide, layout, self.sheet) {
+            self.patch(&s, edit, slide.last + 1, w, cx);
+            self.navigator.ribbon.tab = 0
+        }
+    }
 }

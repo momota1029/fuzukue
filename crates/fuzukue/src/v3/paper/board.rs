@@ -2,6 +2,9 @@
 //! renderer map participate. Coordinates are paper points, never device pixels.
 use super::{engine::Page, mapping::original_offset, placement::target};
 use std::ops::Range;
+pub mod formatting;
+use formatting::{Change, Content};
+pub mod office;
 pub type Span = Range<usize>;
 pub type Patch = (Span, String);
 
@@ -64,6 +67,8 @@ struct Meta {
     style: u64,
     angle: u64,
     crop: u64,
+    sizing: u64, // 0 legacy, 1 text, 2 width, 3 exact
+    locked: u64,
 }
 impl Meta {
     fn read(line: &str) -> Option<Self> {
@@ -77,6 +82,10 @@ impl Meta {
         let [id, group, a, b, style, ref rest @ ..] = v[..] else {
             return None;
         };
+        let (rest, sizing, locked) = match rest {
+            [a, c, mode, l] if *mode <= 3 && *l <= 1 => (&rest[..2], *mode, *l),
+            _ => (rest, 0, 0),
+        };
         let (angle, crop) = match rest {
             [] => (0, 0),
             [a, c] if *a < 360 && *c <= 45 => (*a, *c),
@@ -89,14 +98,21 @@ impl Meta {
             style,
             angle,
             crop,
+            sizing,
+            locked,
         })
     }
     fn write(&self, nl: &str) -> String {
         if self == &Self::default() {
             return String::new();
         }
+        let extra = if self.sizing == 0 && self.locked == 0 {
+            String::new()
+        } else {
+            format!(" {} {}", self.sizing, self.locked)
+        };
         format!(
-            "// fz-object {} {} {} {} {} {} {}{nl}",
+            "// fz-object {} {} {} {} {} {} {}{extra}{nl}",
             self.id, self.group, self.ends[0], self.ends[1], self.style, self.angle, self.crop
         )
     }
@@ -109,6 +125,7 @@ pub struct Object {
     full: Span,
     fields: [Span; 4],
     meta: Meta,
+    pub ink: Option<BoxPt>,
 }
 impl Object {
     fn parse(s: &str, call: Span, rect: BoxPt) -> Option<Self> {
@@ -163,10 +180,48 @@ impl Object {
             full,
             fields: [x, y, w, h],
             meta,
+            ink: None,
         })
     }
     pub fn content<'a>(&self, s: &'a str) -> &'a str {
         &s[self.body.clone()]
+    }
+    pub fn locked(&self) -> bool {
+        self.meta.locked == 1
+    }
+    pub fn visible(&self) -> BoxPt {
+        if self.meta.sizing == 3 {
+            self.rect
+        } else if let Some(mut b) = self.ink {
+            if self.meta.sizing == 2 {
+                b.w = self.rect.w
+            }
+            b
+        } else {
+            self.rect
+        }
+    }
+    pub fn hit(&self, x: i32, y: i32) -> bool {
+        !self.locked() && self.ink.unwrap_or(self.rect).contains(x, y)
+    }
+    pub fn sizing(&self) -> u64 {
+        self.meta.sizing
+    }
+    pub fn kind(&self, s: &str) -> &'static str {
+        let b = self.content(s);
+        if self.meta.ends != [0, 0] || simple_arrow(b) {
+            "接続線"
+        } else if b.starts_with("\\image(") {
+            "図の書式"
+        } else if b.starts_with("\\drawing(") {
+            "図形の書式"
+        } else if Content::parse(s, b).cells.len() > 1 {
+            "テーブル"
+        } else if b.trim().starts_with('$') {
+            "数式"
+        } else {
+            "文字の書式"
+        }
     }
     pub fn angle(&self) -> i32 {
         self.meta.angle as i32
@@ -243,7 +298,7 @@ pub fn objects(p: &Page) -> Vec<Object> {
             ) {
                 return None;
             }
-            Object::parse(
+            let mut o = Object::parse(
                 &p.source,
                 original(src.command.start)?..original(src.command.end)?,
                 BoxPt {
@@ -252,7 +307,33 @@ pub fn objects(p: &Page) -> Vec<Object> {
                     w: f.width as _,
                     h: f.height as _,
                 },
-            )
+            )?;
+            let body = o.content(&p.source);
+            if !body.contains("\\image(")
+                && !body.contains("\\drawing(")
+                && !body.contains("\\colorbox(")
+                && o.angle() == 0
+                && Content::parse(&p.source, body).cells.is_empty()
+            {
+                let (mut right, mut bottom) = (0f32, 0f32);
+                for site in p.sites.iter().filter(|a| {
+                    a.range.start >= o.body.start
+                        && a.range.end <= o.body.end
+                        && !a.range.is_empty()
+                }) {
+                    right = right.max(site.right * p.width_pt);
+                    bottom = bottom.max(site.bottom * p.height_pt);
+                }
+                let r = o.rect;
+                if right > r.x as f32 && bottom > r.y as f32 {
+                    o.ink = Some(BoxPt {
+                        w: (right.ceil() as i32 - r.x + 3).min(r.w),
+                        h: (bottom.ceil() as i32 - r.y + 2).min(r.h),
+                        ..r
+                    });
+                }
+            }
+            Some(o)
         })
         .collect()
 }
@@ -386,6 +467,13 @@ pub fn transform(b: BoxPt, from: BoxPt, to: BoxPt) -> BoxPt {
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     Move(i32, i32),
+    Format(Change),
+    Fit(u64),
+    Lock,
+    Wire(u64),
+    Select(usize),
+    NewText,
+    Column(i32),
     Resize(BoxPt),
     Align(usize, usize),
     Space(usize),
@@ -396,7 +484,6 @@ pub enum Command {
     Rotate(i32),
     Crop(i32),
     Style(&'static str),
-    Size(i32),
     Connect(u64),
     Step,
     Edit,
@@ -522,15 +609,6 @@ fn connector(a: BoxPt, b: BoxPt, style: u64, page: BoxPt) -> Option<(BoxPt, Stri
     );
     Some((r, body))
 }
-fn style(raw: &str, style: &str) -> String {
-    let prefix = format!("\\{style}[");
-    if let Some(t) = raw.strip_prefix(&prefix).and_then(|t| t.strip_suffix(']')) {
-        if balanced(t) {
-            return t.to_owned();
-        }
-    }
-    format!("{prefix}{raw}]")
-}
 pub fn balanced(t: &str) -> bool {
     let mut depth = Vec::new();
     for c in t.chars() {
@@ -542,14 +620,6 @@ pub fn balanced(t: &str) -> bool {
         }
     }
     depth.is_empty()
-}
-fn sized(raw: &str, delta: i32) -> String {
-    if let Some((num, rest)) = raw.strip_prefix("\\size(").and_then(|t| t.split_once(")[")) {
-        if let Ok(n) = num.parse::<i32>() {
-            return format!("\\size({})[{rest}", n.saturating_add(delta).clamp(6, 96));
-        }
-    }
-    style(raw, &format!("size({})", (18 + delta).clamp(6, 96)))
 }
 pub fn links(all: &[Object], s: &str, i: usize) -> Option<(usize, usize)> {
     let m = &all[i].meta;
@@ -567,7 +637,21 @@ pub fn links(all: &[Object], s: &str, i: usize) -> Option<(usize, usize)> {
     Some((locate(m.ends[0])?, locate(m.ends[1])?))
 }
 pub fn plan(s: &str, all: &[Object], ids: &[usize], page: BoxPt, cmd: Command) -> Option<Patch> {
+    plan_text(s, all, ids, page, cmd, None, None)
+}
+pub fn plan_text(
+    s: &str,
+    all: &[Object],
+    ids: &[usize],
+    page: BoxPt,
+    cmd: Command,
+    part: Option<Span>,
+    new_body: Option<&str>,
+) -> Option<Patch> {
     use Command::*;
+    if !matches!(cmd, Lock) && ids.iter().any(|&i| all.get(i).is_none_or(|o| o.locked())) {
+        return None;
+    }
     let area = bounds(all, ids)?;
     let mut rects = all.iter().map(|o| o.rect).collect::<Vec<_>>();
     let mut meta = all.iter().map(|o| o.meta.clone()).collect::<Vec<_>>();
@@ -592,7 +676,14 @@ pub fn plan(s: &str, all: &[Object], ids: &[usize], page: BoxPt, cmd: Command) -
                 return None;
             }
             for &i in ids {
-                rects[i] = transform(rects[i], area, dest)
+                rects[i] = transform(rects[i], area, dest);
+                if all[i].ink.is_some() && (dest.w != area.w || dest.h != area.h) {
+                    meta[i].sizing = if dest.h == area.h { 2 } else { 3 };
+                    if meta[i].sizing == 2 {
+                        let parsed = Content::parse(s, all[i].content(s));
+                        rects[i] = formatting::fit(&parsed, rects[i], page, true)?;
+                    }
+                }
             }
         }
         Align(axis, k) => {
@@ -653,6 +744,7 @@ pub fn plan(s: &str, all: &[Object], ids: &[usize], page: BoxPt, cmd: Command) -
                 copies[i] = Meta {
                     group,
                     crop: m.crop,
+                    sizing: m.sizing,
                     angle: m.angle,
                     ..Default::default()
                 };
@@ -738,20 +830,69 @@ pub fn plan(s: &str, all: &[Object], ids: &[usize], page: BoxPt, cmd: Command) -
                 }
             }
         }
-        Style(_) | Size(_) => {
-            changes.extend(import(s, "print"));
+        Lock => {
             for &i in ids {
-                let raw = all[i].content(s);
-                if raw.contains('\n') || raw.contains("\\image(") || raw.contains("\\drawing(") {
-                    return None;
+                all[i].indent(s)?;
+                meta[i].locked = 1 - meta[i].locked
+            }
+        }
+        Wire(kind) => {
+            for &i in ids {
+                links(all, s, i)?;
+                meta[i].style = kind
+            }
+        }
+        Fit(mode) => {
+            for &i in ids {
+                if let Some(ink) = all[i].ink {
+                    all[i].indent(s)?;
+                    meta[i].sizing = mode;
+                    if mode == 1 {
+                        rects[i] = ink
+                    }
+                    if mode == 2 {
+                        rects[i].h = ink.h
+                    }
                 }
-                bodies[i] = Some(if let Style(st) = cmd {
-                    style(raw, st)
-                } else if let Size(d) = cmd {
-                    sized(raw, d)
+            }
+        }
+        Style(_) | Format(_) => {
+            if new_body.is_none() {
+                changes.extend(import(s, "print"))
+            }
+            for &i in ids {
+                let o = &all[i];
+                let raw = o.content(s);
+                let op = match cmd {
+                    Style(k) => Change::Toggle(k),
+                    Format(v) => v,
+                    _ => unreachable!(),
+                };
+                let value = if let Some(v) = new_body {
+                    v.to_owned()
                 } else {
-                    unreachable!()
-                });
+                    formatting::change(s, raw, part.clone(), op, o.rect.w)?
+                };
+                let parsed = Content::parse(s, &value);
+                if o.ink.is_some()
+                    && meta[i].sizing != 3
+                    && parsed.cells.is_empty()
+                    && !parsed.unknown
+                {
+                    let prev = Content::parse(s, raw);
+                    let (pw, ph) = prev.lines();
+                    let (nw, nh) = parsed.lines();
+                    if meta[i].sizing != 0 || nw > pw + 0.1 || nh > ph {
+                        let fixed = meta[i].sizing == 2;
+                        let mut size = formatting::fit(&parsed, o.rect, page, fixed)?;
+                        if meta[i].sizing == 0 && !fixed {
+                            size.w = size.w.max(o.rect.w);
+                            size.h = size.h.max(o.rect.h);
+                        }
+                        rects[i] = size;
+                    }
+                }
+                bodies[i] = Some(value);
             }
         }
         Connect(kind) if ids.len() == 2 => connect = Some((ids[0], ids[1], kind)),
@@ -802,7 +943,10 @@ pub fn plan(s: &str, all: &[Object], ids: &[usize], page: BoxPt, cmd: Command) -
     let mut wires = vec![];
     for i in 0..all.len() {
         if let Some((a, b)) = links(all, s, i) {
-            if rects[a] != all[a].rect || rects[b] != all[b].rect {
+            if rects[a] != all[a].rect
+                || rects[b] != all[b].rect
+                || matches!(cmd, Wire(_)) && ids.contains(&i)
+            {
                 wires.push((Some(i), a, b, meta[i].style.max(1)))
             }
         }
@@ -811,7 +955,19 @@ pub fn plan(s: &str, all: &[Object], ids: &[usize], page: BoxPt, cmd: Command) -
         wires.push((None, a, b, style))
     }
     for (wire, a, b, kind) in wires {
-        let Some((r, body)) = connector(rects[a], rects[b], kind, page) else {
+        let edge = |i: usize| {
+            let to = rects[i];
+            if to.w == all[i].rect.w && to.h == all[i].rect.h {
+                BoxPt {
+                    x: to.x,
+                    y: to.y,
+                    ..all[i].visible()
+                }
+            } else {
+                to
+            }
+        };
+        let Some((r, body)) = connector(edge(a), edge(b), kind, page) else {
             continue;
         };
         if [a, b]
