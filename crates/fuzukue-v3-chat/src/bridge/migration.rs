@@ -1415,6 +1415,27 @@ English
     }
 
     #[test]
+    fn tall_roots_and_fences_keep_their_editable_matrix_in_preview() -> Result<()> {
+        for class in ["{amsart}", "[uplatex,dvipdfmx]{jsarticle}"] {
+            let source = r"\documentclassCLASS
+\usepackage{amssymb,amsmath}
+\begin{document}
+Compare $a^{\frac{1}{2}}$ with the following expression.
+\[
+\sqrt{\begin{matrix}a\\b\\c\\d\end{matrix}}
++\sqrt{1+\left(\begin{matrix}a\\b\\c\\d\end{matrix}\right)^2}=B.
+\]
+\end{document}"
+                .replace("CLASS", class);
+            verify_layout_fixture(
+                &source,
+                &["sqrt(matrix(", "sqrt(1+lr((matrix(", "frac(1,2)"],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn standalone_inline_math_stays_in_its_paragraph_next_to_a_display() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
