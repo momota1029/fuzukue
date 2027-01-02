@@ -2974,6 +2974,32 @@ P\qquad\begin{array}{@{}c@{\quad\Longrightarrow\quad}c@{}}
     }
 
     #[test]
+    fn highlighted_arrays_keep_their_background_and_row_gap() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{article}
+\usepackage{amsmath,xcolor}
+\definecolor{ink}{HTML}{102030}
+\definecolor{mist}{HTML}{F0F4F8}
+\newcommand{\key}[1]{\begingroup\setlength{\fboxsep}{6pt}\colorbox{mist}{\color{ink}$\displaystyle #1$}\endgroup}
+\begin{document}
+\begin{equation}\label{test}
+  \key{\begin{array}{ll}
+    \text{A}& x,y\\[2pt]
+    \text{B}& z
+  \end{array}}
+\end{equation}
+\end{document}",
+            &[
+                "my key arg = highlight",
+                "fill:rgb {red:240, green:244, blue:248}, pad:6000",
+                r#"key(lr(array("ll";"#,
+                r#""A" & x,y; rowgap(2);"#,
+                r#""B" & z"#,
+            ],
+        )
+    }
+
+    #[test]
     fn semicolons_in_math_cells_keep_their_punctuation_class() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{article}

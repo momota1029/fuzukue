@@ -428,20 +428,47 @@ fn fixed_mid_keeps_the_relation_class_and_the_rest_of_the_formula() {
     assert_eq!(fixed_fence("mathrel", r"{\Big(}", false), None);
 }
 
-// The rows of a substack remain inside one mathematical atom. A line
-// break outside that atom would split the highlight across alignment cells.
+fn after_highlight_array(tail: &str) -> Option<&str> {
+    let ("array", next) = group(tail)? else {
+        return None;
+    };
+    let (spec, content) = group(next)?;
+    let (rows, rest) = environments::parts(content, "array")?;
+    alignment::Array::read(spec, rows)?;
+    Some(rest)
+}
+
+// Substacks and parsed arrays keep their rows inside one mathematical atom.
+// A separator outside that atom would split the highlight across cells.
 fn highlightable(mut body: &str) -> bool {
     while let Some(i) = body.find(['\\', '&']) {
         let Some((name, tail)) = command(&body[i..]) else {
             return false;
         };
         match name {
-            "\\" | "begin" => return false,
+            "\\" => return false,
+            "begin" => {
+                let Some(rest) = after_highlight_array(tail) else {
+                    return false;
+                };
+                body = rest;
+            }
             "substack" => body = group(tail).map_or(tail, |(_, rest)| rest),
             _ => body = tail,
         }
     }
     true
+}
+
+#[test]
+fn highlights_keep_only_internal_array_separators() {
+    let array = r"\begin{array}{ll}a&b\\[2pt]c&d\end{array}";
+    assert!(highlightable(&format!(r"x+{array}+\substack{{p\\q}}")));
+    assert!(!highlightable(&format!("{array} & z")));
+    assert!(!highlightable(&format!(r"{array}\\z")));
+    assert!(!highlightable(r"\begin{array}{ll}a&b"));
+    assert!(!highlightable(r"\begin{array}{?}a&b\end{array}"));
+    assert!(!highlightable(r"\begin{align}a&=b\end{align}"));
 }
 
 // Only emit fixed grammar and a validated operator name. Simple unstarred
