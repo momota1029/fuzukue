@@ -7627,7 +7627,14 @@ impl Document {
             }
             self.paragraph();
         } else if n == 0 && body.contains(r"$\square$") {
-            self.text.push_str(r"　$\square$");
+            // A hand-written proof mark can include stretchable glue
+            // and a color wrapper. Render them as at the call site.
+            if self.layout.js.is_some() && matches!(command(body.trim_start()), Some(("hfill", _)))
+            {
+                self.render(&body, depth + 1)?;
+            } else {
+                self.text.push_str(r"　$\square$");
+            }
         } else if (n > 0 || body.contains(r"\fbox{") && !body.contains(&format!("\\{cmd}")))
             && (body.contains("color")
                 || body

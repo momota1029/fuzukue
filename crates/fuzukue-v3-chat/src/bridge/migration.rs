@@ -6293,6 +6293,26 @@ Next & Note \\
     }
 
     #[test]
+    fn js_proof_mark_macros_keep_explicit_right_alignment() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{amssymb,xcolor}
+\definecolor{ink}{RGB}{20,30,40}
+\newcommand{\done}{\hfill\textcolor{ink}{$\square$}}
+\newcommand{\plainmark}{$\square$}
+\begin{document}
+完了．\done
+
+左．\plainmark
+\end{document}",
+            &[
+                r"完了．\hfill()\textcolor(20,30,40)[$ square.stroked $]",
+                "左．　$ square.stroked $",
+            ],
+        )
+    }
+
+    #[test]
     fn longtable_macro_rows_keep_trailing_empty_cells_and_space_after_rules() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
