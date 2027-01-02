@@ -621,6 +621,27 @@ impl Desk {
                 },
             ));
         }
+        bar = bar.child(btn(
+            "linked-source",
+            ".yu",
+            self.panes.code(),
+            cx,
+            |s, w, cx| s.set_panes(s.panes.toggle_code(), w, cx),
+        ));
+        if self.panes == Panes::Both {
+            bar = bar.child(btn(
+                "click-sync",
+                tr!("nav-click-sync"),
+                self.editor_options.click_sync,
+                cx,
+                |s, _, cx| {
+                    s.change_editor_options(|o| o.click_sync = !o.click_sync);
+                    s.source_jump = None;
+                    s.source_press = None;
+                    cx.notify()
+                },
+            ));
+        }
         let p = self.paper.read(cx);
         if nav.writing && p.slides() {
             return bar.child(self.slide_tabs(cx));

@@ -1922,3 +1922,12 @@ v3-show-hint = 投影画面で F 全画面 ・ B 暗転 ・ Esc 終了
 v3-show-choose = 選んだスライドの最初の段階へ移動
 v3-show-close = 閉じる
 nav-slide-notes = 発表者ノート
+
+nav-click-sync = クリック連動
+nav-math-review = 数式点検
+nav-make-math = 数式にする
+nav-numbers = 数体系 ℕ
+nav-math-style = 大文字を斜体
+nav-math-none = 本文中に数式候補はありません。
+nav-math-hint = 本文中の単純な式を選択してください。
+nav-number-hint = 数体系を表す N、Z、Q、R、C の一字を選択してください。

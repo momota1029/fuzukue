@@ -4,6 +4,7 @@ mod chat_files;
 mod composition;
 mod editor;
 mod finder;
+mod notation;
 pub(crate) use editor::{AutoArchive, EditorOptions, SourceJump};
 pub(crate) use finder::Navigator;
 mod tex;
@@ -1515,6 +1516,14 @@ impl Desk {
             && self.layout_error.is_some()
             && !self.paper.read(cx).mapped(cx);
         let code_visible = self.panes.code() || repair;
+        self.paper
+            .read(cx)
+            .italic_variables
+            .set(self.editor_options.italic_variables);
+        self.paper
+            .read(cx)
+            .linked_source
+            .set(self.panes == Panes::Both && self.editor_options.click_sync && !repair);
         let code = Editor::new(&self.source)
             .font_family(self.appearance.code_family())
             .w_full()
@@ -1527,7 +1536,8 @@ impl Desk {
                     || (!code_visible && self.navigator.reading()),
             );
         let panes = h_flex().size_full().relative().min_w_0().min_h_0().child(
-            div()
+            v_flex()
+                .when(code_visible, |d| d.child(self.notation_tools(cx)))
                 .h_full()
                 .overflow_hidden()
                 .when(self.panes == Panes::Code || repair, |d| d.w_full())
@@ -1538,27 +1548,96 @@ impl Desk {
                 .when(!code_visible, |d| {
                     d.absolute().left_0().top_0().w(px(1.)).opacity(0.)
                 })
-                .when(code_visible, |d| {
-                    d.on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(|s, event: &gpui_kit::MouseDownEvent, w, cx| {
-                            if w.has_marked_text(cx) {
-                                return;
-                            }
-                            s.paper.update(cx, |p, cx| p.focus_source(cx));
-                            s.source_jump = None;
-                            let m = event.modifiers;
-                            if event.click_count == 1
-                                && !m.alt
-                                && !m.shift
-                                && (m.control || (cfg!(target_os = "macos") && m.platform))
-                            {
-                                s.request_jump(true, w, cx);
-                            }
-                        }),
-                    )
-                })
-                .child(code),
+                .child(
+                    div()
+                        .relative()
+                        .min_h_0()
+                        .flex_1()
+                        .w_full()
+                        .overflow_hidden()
+                        .when(code_visible, |d| {
+                            d.capture_any_mouse_down(cx.listener(
+                                |s, event: &gpui_kit::MouseDownEvent, w, cx| {
+                                    s.source_press = None;
+                                    s.source_pulse = None;
+                                    let m = event.modifiers;
+                                    if event.button != gpui_kit::MouseButton::Left
+                                        || w.has_marked_text(cx)
+                                        || s.paper.read(cx).composing()
+                                    {
+                                        return;
+                                    }
+                                    let input = s.source.read(cx);
+                                    let r = input.selected_range();
+                                    if event.click_count == 1
+                                        && !m.alt
+                                        && !m.shift
+                                        && (m.control
+                                            || (cfg!(target_os = "macos") && m.platform)
+                                            || (s.panes == Panes::Both
+                                                && s.editor_options.click_sync
+                                                && !m.platform))
+                                    {
+                                        s.source_press = Some((
+                                            event.position,
+                                            (r.start, r.end, input.is_selection_reversed()),
+                                        ));
+                                    }
+                                    s.paper.update(cx, |p, cx| p.focus_source(cx));
+                                    s.source_jump = None;
+                                },
+                            ))
+                            .on_mouse_up(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(|s, e: &gpui_kit::MouseUpEvent, w, cx| {
+                                    let Some((start, prior)) = s.source_press.take() else {
+                                        return;
+                                    };
+                                    if (start.x - e.position.x).abs() > px(4.)
+                                        || (start.y - e.position.y).abs() > px(4.)
+                                        || !s.source.read(cx).selected_range().is_empty()
+                                        || e.modifiers.shift
+                                        || e.modifiers.alt
+                                    {
+                                        return;
+                                    }
+                                    s.request_jump(true, w, cx);
+                                    if let Some(job) = &mut s.source_jump {
+                                        job.before_click = Some(prior);
+                                    }
+                                }),
+                            )
+                        })
+                        .relative()
+                        .child(code)
+                        .when_some(
+                            self.source_pulse.and_then(|(_, at)| {
+                                let input = self.source.read(cx);
+                                let (caret, line) = input.cursor_layout()?;
+                                let center = caret.center() + input.scroll_offset();
+                                let bounds = input.input_bounds();
+                                (code_visible
+                                    && at == input.cursor()
+                                    && input.selected_range().is_empty()
+                                    && bounds.contains(&center))
+                                .then_some((
+                                    caret.top() + input.scroll_offset().y - bounds.top(),
+                                    line,
+                                ))
+                            }),
+                            |d, (y, h)| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(y)
+                                        .w_full()
+                                        .h(h)
+                                        .bg(gpui_kit::rgba(0x16ab9824)),
+                                )
+                            },
+                        ),
+                ),
         );
         if !self.panes.paper() {
             return self.with_diagnostics(panes, cx);

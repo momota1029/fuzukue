@@ -26,6 +26,7 @@ mod ime_tests;
 
 #[path = "format.rs"]
 mod format;
+pub(crate) use format::inline_notation;
 #[path = "objects.rs"]
 mod objects;
 #[path = "palette.rs"]
@@ -47,6 +48,7 @@ pub enum Action {
     },
     /// The text editor already has the corresponding command selected.
     OpenSource,
+    SourceAt,
     /// A direct drawing command, in the unnormalized editor text.
     Drawing(Range<usize>),
     /// A visual arrow crossed the edge of this manuscript page.
@@ -71,6 +73,8 @@ pub struct Paper {
     stack: stack::Stack,
     index: std::sync::Arc<crate::waypoints::Index>,
     writing: bool,
+    pub(crate) linked_source: Cell<bool>,
+    pub(crate) italic_variables: Cell<bool>,
     no_hover: bool,
     reading: crate::waypoints::Columns,
     marks: Vec<Range<usize>>,
@@ -261,6 +265,8 @@ impl Paper {
             stack: Default::default(),
             index: Default::default(),
             writing: false,
+            linked_source: Cell::new(false),
+            italic_variables: Cell::new(true),
             no_hover: false,
             reading: Default::default(),
             marks: Vec::new(),
@@ -1094,6 +1100,44 @@ impl Paper {
         if let Some(page) = &self.page {
             if self.follow_link(page.index, point, event, window, cx) {
                 return;
+            }
+        }
+        if self.linked_source.get()
+            && event.click_count == 1
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+            && !event.modifiers.control
+            && !event.modifiers.platform
+            && !self.composing()
+            && self.local.is_none()
+            && self.links_ready(cx)
+        {
+            // Keep the typed page visible. Use the same UTF-8 ranges as the
+            // paper editor, without opening the in-place spelling projection.
+            if let Some((source, sites)) = self.contents(cx) {
+                if let Some(site) = mapping::press(source, sites, point.0, point.1) {
+                    let site = super::headings::title_start(site, sites, source).unwrap_or(site);
+                    let at = if site.kind == Kind::Embedding {
+                        spelling::command(source, site)
+                            .then(|| spelling::near(source, site, point.0))
+                    } else {
+                        Some(if point.0 > (site.left + site.right) * 0.5 {
+                            site.range.end
+                        } else {
+                            site.range.start
+                        })
+                    };
+                    if let Some(at) = at.filter(|&i| source.is_char_boundary(i)) {
+                        let site_kind_is_text = site.kind != Kind::Embedding;
+                        self.focus_source(cx);
+                        self.select(at..at, false, false, window, cx);
+                        cx.emit(Action::SourceAt);
+                        if self.writing && site_kind_is_text {
+                            self.selecting = Some(stack::Selection::new(event.position));
+                        }
+                        return;
+                    }
+                }
             }
         }
         if !self.writing && !self.index.rows.is_empty() {

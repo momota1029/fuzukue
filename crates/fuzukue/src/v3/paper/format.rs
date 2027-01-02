@@ -198,7 +198,18 @@ fn simple_math(raw: &str) -> bool {
     while let Some(c) = chars.next() {
         match c {
             ' ' => (),
-            'a'..='z' | 'A'..='Z' | '0'..='9' => {
+            'a'..='z'
+            | 'A'..='Z'
+            | '0'..='9'
+            | 'ℕ'
+            | 'ℤ'
+            | 'ℚ'
+            | 'ℝ'
+            | 'ℂ'
+            | 'α'..='ω'
+            | 'Γ'
+            | 'Δ'
+            | 'Ω' => {
                 if c.is_ascii_alphabetic() {
                     if chars.peek().is_some_and(char::is_ascii_alphanumeric) {
                         return false;
@@ -222,6 +233,7 @@ fn simple_math(raw: &str) -> bool {
                 depth += 1;
                 operand = false;
             }
+            ',' | '，' if depth > 0 && operand => operand = false,
             ')' if depth > 0 && operand => {
                 depth -= 1;
                 scripts = 0;
@@ -236,7 +248,12 @@ fn simple_math(raw: &str) -> bool {
                 operand = false;
             }
             '+' | '-' if !in_script => operand = false,
-            '*' | '/' | '=' if operand => operand = false,
+            '*' | '/' | '=' | '＝' | '∈' | '∉' | '→' | '≤' | '≥' | '≠' | '⊆' | '∩' | '∪' | '×'
+            | '：' | '∧' | '∨'
+                if operand =>
+            {
+                operand = false
+            }
             '<' | '>' if operand => {
                 chars.next_if_eq(&'=');
                 operand = false;
@@ -313,7 +330,7 @@ impl<'a> Target<'a> {
                 .get(range.clone())?
                 .strip_prefix('$')?
                 .strip_suffix('$')?;
-            simple_math(inner).then_some(range)
+            plain_formula(inner).map(|_| range)
         });
         if inline.is_none() && heading.is_none() && formula.is_none() {
             return None;
@@ -354,7 +371,11 @@ impl<'a> Target<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn edit(&self, action: Format) -> Option<Edit> {
+        self.edit_styled(action, false)
+    }
+    pub(super) fn edit_styled(&self, action: Format, italic: bool) -> Option<Edit> {
         if !self.available(action) {
             return None;
         }
@@ -382,9 +403,12 @@ impl<'a> Target<'a> {
             }
             Format::Math => {
                 let (range, value) = if let Some(r) = &self.formula {
-                    (r.clone(), self.text[r.start + 1..r.end - 1].to_owned())
+                    (
+                        r.clone(),
+                        plain_formula(&self.text[r.start + 1..r.end - 1])?,
+                    )
                 } else {
-                    (self.span.clone(), format!("${raw}$"))
+                    (self.span.clone(), inline_notation(raw, italic, false)?)
                 };
                 let selection = range.start..range.start + value.len();
                 Some(Edit {
@@ -550,3 +574,58 @@ pub(super) fn restyle(
 #[cfg(test)]
 #[path = "format_tests.rs"]
 mod tests;
+
+/// Only apply a typeface to isolated variables accepted by simple_math.
+/// Keep ordinary N (a bound, for example) distinct from the number system.
+pub(crate) fn inline_notation(raw: &str, italic: bool, numbers: bool) -> Option<String> {
+    if numbers {
+        return matches!(raw, "N" | "Z" | "Q" | "R" | "C").then(|| format!("$bb({raw})$"));
+    }
+    if !simple_math(raw) {
+        return None;
+    }
+    let mut result = String::from("$");
+    for ch in raw.chars() {
+        match ch {
+            'A'..='Z' if italic => result.push_str(&format!("italic({ch})")),
+            '：' => result.push_str(" colon "),
+            '＝' => result.push('='),
+            '，' => result.push(','),
+            _ => result.push(ch),
+        }
+    }
+    result.push('$');
+    Some(result)
+}
+
+fn plain_formula(raw: &str) -> Option<String> {
+    let mut plain = raw.to_owned();
+    if raw.contains("italic(") {
+        for c in 'A'..='Z' {
+            plain = plain.replace(&format!("italic({c})"), &c.to_string());
+        }
+    }
+    plain = plain.replace(" colon ", "：");
+    simple_math(&plain).then_some(plain)
+}
+
+#[test]
+fn math_role_and_face() {
+    for (s, styled) in [
+        ("N", "$italic(N)$"),
+        ("S(n) ≠ 0", "$italic(S)(n) ≠ 0$"),
+        ("x ∈ ℕ", "$x ∈ ℕ$"),
+        ("f：X → Y", "$f colon italic(X) → italic(Y)$"),
+    ] {
+        assert_eq!(inline_notation(s, true, false).as_deref(), Some(styled));
+        assert_eq!(
+            plain_formula(&styled[1..styled.len() - 1]).as_deref(),
+            Some(s)
+        );
+    }
+    assert_eq!(inline_notation("N", false, false).as_deref(), Some("$N$"));
+    assert_eq!(inline_notation("N", true, true).as_deref(), Some("$bb(N)$"));
+    for x in ["NASA", "$x$", "\\ref:a;", "A_", "α +"] {
+        assert!(inline_notation(x, true, false).is_none());
+    }
+}

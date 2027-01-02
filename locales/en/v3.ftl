@@ -1931,3 +1931,12 @@ v3-show-hint = Projection   F Full screen · B Black out · Esc Close
 v3-show-choose = Select a slide to jump to its first step
 v3-show-close = Close
 nav-slide-notes = Presenter notes
+
+nav-click-sync = Link clicks
+nav-math-review = Check math
+nav-make-math = Make math
+nav-numbers = Sets ℕ
+nav-math-style = Italic capitals
+nav-math-none = No math candidates in prose.
+nav-math-hint = Select a simple expression in prose.
+nav-number-hint = Select N, Z, Q, R or C for a number system.

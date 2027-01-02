@@ -809,6 +809,37 @@ impl Paper {
         false
     }
 
+    pub fn reveal_click(
+        &mut self,
+        site: PreviewSite,
+        old: (usize, usize, bool),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(from) = self.viewport() else {
+            return false;
+        };
+        let position = self.position();
+        if !self.links_ready(cx) || !self.reveal(site, true, w, cx) {
+            return false;
+        }
+        let (start, end, reverse) = old;
+        self.remember_link(from, site, position, false, cx);
+        if let Some(last) = self
+            .stack
+            .history
+            .back_mut()
+            .filter(|s| s.sites == (from, site))
+        {
+            let input = self.input.read(cx);
+            if start <= end && end <= input.text().len() {
+                last.selection = (start..end, reverse);
+            }
+        }
+        cx.emit(Action::FollowedLink);
+        true
+    }
+
     pub fn reveal_heading(
         &mut self,
         site: PreviewSite,
@@ -1432,7 +1463,10 @@ impl Paper {
                             if this.follow_link(i, (x, y), e, w, cx) {
                                 return;
                             }
-                            if !this.writing && !this.index.rows.is_empty() {
+                            if !this.linked_source.get()
+                                && !this.writing
+                                && !this.index.rows.is_empty()
+                            {
                                 return;
                             }
                             if this.stack.pages.get(&i).is_some_and(|page| {

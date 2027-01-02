@@ -7,11 +7,11 @@ use ropey::{extra::esoterica::ropes_are_instances, Rope};
 use std::{cell::RefCell, rc::Rc};
 
 mod insert;
-mod syntax;
+pub(super) mod syntax;
 #[cfg(test)]
 mod tests;
-pub(super) use syntax::{inside_code_fence, paper_headings};
 use syntax::Header;
+pub(super) use syntax::{inside_code_fence, paper_headings};
 
 pub(super) fn is_article(source: &str) -> bool {
     Header::detect(source).is_some()
