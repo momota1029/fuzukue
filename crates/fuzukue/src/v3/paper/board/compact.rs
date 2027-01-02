@@ -311,9 +311,13 @@ pub fn resize(t: &Table, idx: usize, d: i32, row: bool) -> Option<Patch> {
             .edit(if row { "heights" } else { "widths" }, sizes(&list)),
     )
 }
+fn indent_at(s: &str, at: usize) -> &str {
+    let before = s[..at].rsplit('\n').next().unwrap_or("");
+    &before[..before.len() - before.trim_start().len()]
+}
 fn add_rule(s: &str, t: &Table, value: String) -> Patch {
     let at = t.insert;
-    let pad = s[..at].rsplit('\n').next().unwrap_or("");
+    let pad = indent_at(s, at);
     (at..at, format!("{value}{}{pad}", nl(s)))
 }
 pub fn property(s: &str, o: &Object, sel: Option<Region>, key: &str, v: String) -> Option<Patch> {
@@ -354,7 +358,7 @@ pub fn property(s: &str, o: &Object, sel: Option<Region>, key: &str, v: String) 
 }
 pub fn table_edit(s: &str, t: &Table, sel: Region, cmd: &str) -> Option<Patch> {
     let [a, b, c, d] = sel;
-    if c >= t.rows.len() || d >= t.widths.len() {
+    if a > c || b > d || c >= t.rows.len() || d >= t.widths.len() {
         return None;
     }
     let n = nl(s);
@@ -363,9 +367,19 @@ pub fn table_edit(s: &str, t: &Table, sel: Region, cmd: &str) -> Option<Patch> {
             .rules
             .iter()
             .find(|r| r.scope == "\\merge" && r.rect[0] == a && r.rect[1] == b)?;
-        let end = s[rule.range.end..].find('\n')? + rule.range.end + 1;
-        let start = s[..rule.range.start].rfind('\n')? + 1;
-        return Some((start..end, String::new()));
+        // First and last rules may share a line with the table braces.
+        let start = s[..rule.range.start].rfind('\n').map_or(0, |i| i + 1);
+        let end = s[rule.range.end..]
+            .find('\n')
+            .map_or(s.len(), |i| rule.range.end + i + 1);
+        let range = if s[start..rule.range.start].trim().is_empty()
+            && s[rule.range.end..end].trim().is_empty()
+        {
+            start..end
+        } else {
+            rule.range.clone()
+        };
+        return Some((range, String::new()));
     }
     if cmd == "merge" {
         if a != c
@@ -418,7 +432,7 @@ pub fn table_edit(s: &str, t: &Table, sel: Region, cmd: &str) -> Option<Patch> {
     }
     if row {
         let current = &t.rows[a];
-        let pad = s[..current.range.start].rsplit('\n').next()?;
+        let pad = indent_at(s, current.range.start);
         if remove {
             edits.push((current.range.clone(), String::new()))
         } else {
@@ -596,6 +610,31 @@ mod tests {
         assert_eq!(t.cell(120, 10), (0, 0));
         assert_eq!(t.bounds(0, 0)[2], 170);
         assert_eq!(apply(&s, table_edit(&s, &t, [0, 0, 0, 0], "split")), GRID)
+    }
+    #[test]
+    fn editing_an_inline_row_never_duplicates_or_removes_the_table_header() {
+        let s = GRID.replace("{\n    \\column_style(2, fill=\"teal\")\n    ", "{");
+        let grid = objects(&s)[0].grid().unwrap().clone();
+        let added = apply(&s, table_edit(&s, &grid, [0; 4], "addrow"));
+        assert_eq!(added.matches("\\table(").count(), 1);
+        assert_eq!(objects(&added)[0].grid().unwrap().rows.len(), 3);
+        let merged = apply(&s, table_edit(&s, &grid, [0, 0, 0, 1], "merge"));
+        let grid = objects(&merged)[0].grid().unwrap().clone();
+        let split = apply(&merged, table_edit(&merged, &grid, [0; 4], "split"));
+        assert_eq!(objects(&split)[0].grid().unwrap().rows[0].cells[0].span, 1);
+        assert!(split.contains("\\row[A & & C]"));
+    }
+    #[test]
+    fn repeated_ids_on_distinct_frames_resolve_locally() {
+        let frame = FLOW
+            .split_once("...\r\n")
+            .unwrap()
+            .1
+            .replace("\\slide[", "\\frame[");
+        let s = format!("...\n~~~~yu\n~~~\n{frame}~~~~\n{frame}{frame}");
+        let all = objects(&s);
+        assert_eq!(all.len(), 6);
+        assert!(all[2].wire().is_some() && all[5].wire().is_some());
     }
     #[test]
     fn expressions_and_code_examples_are_untouched() {

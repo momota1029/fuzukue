@@ -600,6 +600,67 @@ mod tests {
 
     #[test]
     #[ignore = "needs FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS"]
+    fn editable_powerpoint_round_trip_keeps_notes_opt_in() -> Result<()> {
+        use super::super::board::{deck, office};
+        use fuzukue_v3::{layout::Composer, Files};
+        use std::fs;
+        let source = r#"use std::mark::format::*
+use std::mark::slides::*
+use std::mark::beamer::theme::{speaker_notes}
+
+write_presentation manuscript::get()
+
+...
+
+\slide[対応表]{
+\place(x=32, y=90){
+  \table(widths="80,90")[l,c]{
+    \merge(1,1,1,2)
+    \row[確認 & ]
+    \row[補題 & 結論]
+  }
+}
+
+\speaker_notes{発表者の控え}
+}
+"#;
+        let mut composer = Composer::default();
+        let files = Files::new();
+        let frame = composer.view("slide.yu", source, &files, 0, None)?;
+        let page = smol::block_on(Canvas::default().draw(
+            frame.revision,
+            0,
+            "slide.yu",
+            source,
+            &frame.info,
+            frame.frame,
+            &HashMap::new(),
+        ))?;
+        let slides = deck(&page).expect("one slide");
+        for include in [false, true] {
+            let mut ppt = office::Deck::new(source, &slides, (page.width_pt, page.height_pt));
+            ppt.add_page(&page, &slides[0], include)?;
+            assert_eq!(ppt.tables, 1, "{:?}", ppt.warnings);
+            let root = tempfile::tempdir()?;
+            let path = root.path().join("export.pptx");
+            fs::write(&path, ppt.build()?)?;
+            office::import_file(&path, root.path())?;
+            let draft = fs::read_dir(root.path())?
+                .flatten()
+                .map(|item| item.path().join("main.yu"))
+                .find(|file| file.is_file())
+                .expect("separate manuscript");
+            let body = fs::read_to_string(draft)?;
+            assert_eq!(body.contains("発表者の控え"), include);
+            assert!(body.contains("補題") && body.contains("結論"), "{body}");
+            assert!(body.contains("\\merge(1,1,1,2)"), "{body}");
+            assert_eq!(composer.view("main.yu", &body, &files, 0, None)?.count, 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS"]
     fn image_preview_follows_pointer_and_preserves_checked_canvas() -> Result<()> {
         use super::super::ink::Op;
         use fuzukue_v3::{layout::Composer, Files};
