@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/3af2a62938d5592f4ba9dfefd1045e53188b25b1) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/d038db50e92d9b93aadf7a13dd6d5a8314a44a86) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -52,6 +52,10 @@ AMS 論文で `{\[x=y\]} Next` のように数式のグループを閉じた後�
 標準の `article` と `jsarticle` では、著者の `\thanks{所属\\連絡先}` を `\thanks[所属\newline()連絡先]` に移す。原稿の折り返しと明示した改行を区別し、`\\[.4ex]` のような行間指定も残す。
 
 和文の `jsarticle`、`jsbook`、`jsreport` では、最終段階の行分割に upLaTeX が本文書体を選ぶ前の全角 3 字分を使う。`emergency_stretch` の明示値は本文の em 単位で優先する。定理の直前に `\smallskip()` などを置いた場合は、空きの前後を改ページ候補として比べる。
+
+証明が列挙で終わるときは、最後の項の後に証明終了記号の行を置く。和文の列挙でも本文の英単語を分綴し、欧文の節見出しでは単語間の空きを縮めて収まるか調べる。図表直後の別行数式では改段落の有無を区別する。可換図の基準線は、単行なら文字の基準線、複数行なら行列の中央にそろえる。
+
+`jsarticle` の概要では、行内数式を小さいサイズの字形で測る。未解決参照の `??` は直接 PDF では太字になり、TeX に戻すと元の参照キーを使う。
 
 行内の `(x,|dot|,y)` では中央の点の両側を行幅に合わせて伸縮する。`a,wide |x|` や `a,wide || x ||` では、広い空白に加えて数式のコンマに続く細い空きを残す。
 
