@@ -59,8 +59,8 @@ impl Call {
             self.option(key, true);
         }
     }
-    pub fn paint(&mut self, pen: Pen, node: bool) {
-        if pen.width != if node { 0 } else { 399 } {
+    pub fn paint(&mut self, pen: Pen, borderless_default: bool) {
+        if pen.width != if borderless_default { 0 } else { 399 } {
             self.option("width", pt(pen.width));
         }
         if pen.stroke != [0; 3] {
@@ -213,7 +213,8 @@ impl Graph {
                     (c, (i + 1).to_string(), false)
                 }
             };
-            call.paint(node.pen, true);
+            call.flag("circle", node.circle);
+            call.paint(node.pen, !node.circle);
             call.flag("dashed", node.dashed);
             for (key, n) in [
                 ("min_width", node.min[0]),

@@ -4,11 +4,12 @@
 use super::super::{command, font, group, jsclasses::Dimensions, option, strip_comments};
 pub(in super::super) use super::sketch::Graph;
 use super::sketch::{Axes, Call, Pen, Position, CM};
-use super::{has, loops, num, theme, value, BTreeMap, Color};
+use super::{has, loops, num, theme, BTreeMap, Color};
 
 pub(super) struct Label {
     pub pos: Position,
     pub pen: Pen,
+    pub circle: bool,
     pub min: [i32; 2],
     pub wrap: i32,
     pub padding: i32,
@@ -166,6 +167,7 @@ pub(super) fn label(
     Some(Label {
         pos,
         pen,
+        circle: false,
         min,
         padding,
         wrap,
@@ -211,6 +213,31 @@ fn gaps(js: &Dimensions, s: &str) -> Option<[i32; 2]> {
     let (y, x) = s.split_once(" and ").unwrap_or((s, s));
     Some([js.space(x)?, js.space(y)?])
 }
+
+// Limit this route to circles whose diameter is set by minimum size.
+// The padded diagonal of a single lower-case math letter or digit
+// fits within 2.25 em with TikZ's default 1/3 em inner separation.
+fn circle_size(js: &Dimensions, opts: &str, body: &str) -> Option<i32> {
+    let symbol = body.trim().strip_prefix('$')?.strip_suffix('$')?.trim();
+    let [ch] = symbol.as_bytes() else { return None };
+    if !(ch.is_ascii_lowercase() || ch.is_ascii_digit()) || !has(opts, "draw") {
+        return None;
+    }
+    let mut size = None;
+    for part in loops::fields(opts, ',')? {
+        if matches!(part, "circle" | "draw") {
+            continue;
+        }
+        let (key, value) = part.split_once('=')?;
+        if key.trim() != "minimum size" || size.is_some() {
+            return None;
+        }
+        size = Some(js.space(value.trim())?);
+    }
+    let diameter = size?;
+    (diameter >= js.space("2.25em")?).then_some(diameter)
+}
+
 const SIDES: [&str; 8] = [
     "right",
     "left",
@@ -291,11 +318,13 @@ impl Graph {
             }
             let opts = expand(&raw_opts, &defs)?;
             let opts = opts.as_str();
+            let circle = cmd == "node" && has(opts, "circle");
             if labels.len() >= 64
                 || paths.len() >= 96
+                || has(opts, "clip")
+                || (!circle && opts.contains("circle"))
                 || [
                     "scope",
-                    "circle",
                     "ellipse",
                     "rotate",
                     "double",
@@ -362,7 +391,15 @@ impl Graph {
                     }
                 }
                 let (body, "") = group(t)? else { return None };
-                labels.push(label(js, src, placement, opts, body)?);
+                let mut node = label(js, src, placement, opts, body)?;
+                if circle {
+                    if !explicit {
+                        return None;
+                    }
+                    node.circle = true;
+                    node.min[0] = circle_size(js, opts, body)?;
+                }
+                labels.push(node);
             } else if cmd == "draw" {
                 let (a, t) = point(t)?;
                 let pen = style(js, src, opts, true)?;
@@ -373,18 +410,19 @@ impl Graph {
                 }
                 let (angle, t) = if let Some(t) = t.strip_prefix("--") {
                     (0, t)
-                } else if let Some(t) = t
-                    .strip_prefix("to")
-                    .filter(|s| s.trim_start().starts_with('('))
-                {
-                    (0, t)
                 } else {
                     let t = t.strip_prefix("to")?.trim();
-                    let (opt, tail) = option(t)?;
-                    let n = if let Some(raw) = value(opt, "bend right") {
-                        num(raw)?
-                    } else {
-                        -num(value(opt, "bend left")?)?
+                    // The bend may be set on the path or on the individual
+                    // "to" operation. A straight "--" never uses it.
+                    let (opt, tail) = option(t).unwrap_or((opts, t));
+                    if has(opt, "clip") {
+                        return None;
+                    }
+                    let n = match (get(opt, "bend left"), get(opt, "bend right")) {
+                        (Some(raw), None) => -num(raw)?,
+                        (None, Some(raw)) => num(raw)?,
+                        (None, None) if t.starts_with('(') => 0.,
+                        _ => return None,
                     };
                     if n.abs() > 75. {
                         return None;
@@ -398,6 +436,8 @@ impl Graph {
                     let side = sides.next().unwrap_or("center");
                     if sides.next().is_some()
                         || side.contains(' ')
+                        || has(&opt, "circle")
+                        || has(&opt, "clip")
                         || SIDES.iter().any(|s| get(&opt, s).is_some())
                         || get(&opt, "pos").is_some()
                     {
@@ -463,5 +503,87 @@ impl Graph {
             labels,
             paths,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{Document, Result};
+    use super::{Dimensions, Graph};
+
+    const PICTURE: &str = r"\begin{tikzpicture}[>=stealth,scale=1.05]
+      \node[circle,draw,minimum size=8mm] (a) at (0,1.8) {$a$};
+      \node[draw,circle,minimum size=8mm] (b) at (-1.8,0) {$b$};
+      \draw[->,bend left=12] (b) to node[left] {$0.1$} (a);
+      \draw[->] (a) to[bend right=10] (b);
+      \node at (0,-.65) {legend};
+    \end{tikzpicture}";
+
+    #[test]
+    fn circle_pins_scale_coordinates_without_scaling_node_diameters() -> Result<()> {
+        let source =
+            format!(r"\documentclass[11pt]{{jsbook}}\begin{{document}}{PICTURE}\end{{document}}");
+        let doc = Document::parse(&source, false)?;
+        let code = doc.markers.join("\n");
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        assert!(
+            code.contains(r"\sketch(x=1.05, y=1.05, scale=1.095)"),
+            "{code}"
+        );
+        assert_eq!(
+            code.matches(r"\pin(circle=true, min_width=0.8, ").count(),
+            2,
+            "{code}"
+        );
+        assert!(code.contains(r"\pin(circle=true, min_width=0.8, (0, 1.8))"));
+        assert!(!code.contains("corner=") && !code.contains("min_height="));
+        assert!(code.contains(r"\pin((0, -0.65))"), "{code}");
+        assert!(code.contains("bend=-12, 2, 1)") && code.contains("bend=10, 1, 2)"));
+        assert!(code.contains(r#"\on_connector(side="left", 1)"#));
+        assert!(doc.text.contains("legend"));
+        Ok(())
+    }
+
+    #[test]
+    fn rectangular_pins_and_straight_segments_keep_their_styles() -> Result<()> {
+        let doc = Document::parse(
+            r"\documentclass{jsarticle}
+            \begin{document}
+            \begin{tikzpicture}
+              \node[draw,rounded corners=4pt,minimum width=2cm,minimum height=1cm] (a) at (0,0) {start};
+              \node (b) at (3,0) {end};
+              \draw[bend left=25] (a) -- (b);
+              \draw[bend left=25] (b) to[bend right=10] (a);
+              \draw[every node/.style={red,bend left=30,thick}] (a) to (b);
+            \end{tikzpicture}
+            \end{document}",
+            false,
+        )?;
+        let code = doc.markers.join("\n");
+        assert!(
+            code.contains(r"\pin(width=0.4, corner=4, min_width=2, min_height=1, (0, 0))"),
+            "{code}"
+        );
+        assert!(code.contains(r"\pin((3, 0))") && !code.contains("circle="));
+        assert_eq!(code.matches(r"\connector(1, 2)").count(), 2, "{code}");
+        assert!(code.contains(r"\connector(bend=10, 2, 1)"), "{code}");
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_circles_and_clipping_do_not_become_circle_pins() {
+        let js = Dimensions::article(360., 540., 10.);
+        for input in [
+            PICTURE.replace("$a$", "$a_1$"),
+            PICTURE.replace("$a$", "multiword label"),
+            PICTURE.replace("8mm", "3mm"),
+            PICTURE.replace("8mm", "8mm,inner sep=4pt"),
+            PICTURE.replace("node[left]", "node[left,circle,draw]"),
+            PICTURE.replace("to[bend", "to[clip,bend"),
+            PICTURE.replace(r"\draw[->]", r"\draw[clip,->]"),
+            PICTURE.replace(r"\node at", r"\clip (0,0) rectangle (1,1); \node at"),
+        ] {
+            assert!(Graph::parse(&js, "", &input).is_none(), "{input}");
+        }
     }
 }
