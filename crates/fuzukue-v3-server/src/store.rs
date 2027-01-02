@@ -78,6 +78,14 @@ pub struct Conversation {
     pub fast_mode: Option<fuzukue_v3_chat::FastMode>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast_once: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<fuzukue_v3::routing::Routing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_once: Option<fuzukue_v3::routing::Routing>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub markers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub feedback_start: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<fuzukue_v3::InboxItem>,
     #[serde(default)]
@@ -160,6 +168,7 @@ pub struct Store {
     pub drafts: HashMap<(String, String, String), String>,
     threads: Vec<Thread>,
     models: fuzukue_v3::Models,
+    pub routing: fuzukue_v3::routing::Routing,
     fast_mode: Option<fuzukue_v3::FastMode>,
     _lock: File,
 }
@@ -248,6 +257,14 @@ struct Tuning {
     fast_mode: Option<fuzukue_v3::FastMode>,
 }
 
+fn policy_file(
+    home: &Path,
+    models: &fuzukue_v3::Models,
+    mode: Option<fuzukue_v3::FastMode>,
+) -> Result<PathBuf> {
+    Ok(home.join(format!("ai-routing-{}.json", key(&(models, mode))?)))
+}
+
 fn tuning(home: &Path, basic: &fuzukue_v3::Models) -> Result<PathBuf> {
     Ok(home.join(format!("reasoning-{}.json", key(basic)?)))
 }
@@ -286,7 +303,7 @@ impl Store {
     }
 
     fn model_revision(&self) -> Result<String> {
-        key(&(&self.models, self.fast_mode()))
+        key(&(&self.models, self.fast_mode(), &self.routing))
     }
 
     pub fn models(&self, legacy: bool) -> Result<Reply> {
@@ -296,6 +313,7 @@ impl Store {
             self.models.clone()
         };
         Ok(Reply::Models {
+            routing: (!legacy).then(|| self.routing.clone()),
             revision: self.model_revision()?,
             fast_mode: (!legacy).then(|| self.fast_mode()),
             models,
@@ -307,6 +325,7 @@ impl Store {
         models: fuzukue_v3::Models,
         legacy: bool,
         fast_mode: Option<fuzukue_v3::FastMode>,
+        routing: Option<fuzukue_v3::routing::Routing>,
     ) -> Result<Reply> {
         if self.model_revision()? != base {
             return Ok(Reply::Conflict);
@@ -324,6 +343,16 @@ impl Store {
         // silently turn a server-wide speed limit back off.
         let fast_mode = fast_mode.or(self.fast_mode);
         let extra = tuning(&self.home, &next)?;
+        // A versioned sidecar keeps the old server and its model IDs usable on rollback.
+        let prefs = routing.unwrap_or_else(|| self.routing.clone());
+        ensure!(
+            prefs.effort.is_empty() || fuzukue_v3::routing::effort(&prefs.effort),
+            "推論の強さが不正です"
+        );
+        let policy_path = policy_file(&self.home, &models, fast_mode)?;
+        if prefs != self.routing || models != self.models || fast_mode != self.fast_mode {
+            replace(&policy_path, &serde_json::to_vec_pretty(&prefs)?)?;
+        }
         // Stage the tuning first. Switching the basic file commits both.
         // A tuning-only edit needs just one atomic replacement or removal.
         if next != models || fast_mode.is_some() {
@@ -344,6 +373,7 @@ impl Store {
                 let _ = fs::remove_file(tuning(&self.home, &previous)?);
             }
         }
+        self.routing = prefs;
         self.models = models;
         self.fast_mode = fast_mode;
         self.models(legacy)
@@ -450,7 +480,14 @@ impl Store {
         } else {
             (models, None)
         };
+        let policy_path = policy_file(&home, &models, fast_mode)?;
+        let routing = if policy_path.try_exists()? {
+            serde_json::from_slice(&fs::read(policy_path)?)?
+        } else {
+            fuzukue_v3::routing::Routing::default()
+        };
         Ok(Self {
+            routing,
             fast_mode,
             folders: crate::folders::Folders::new(&root, &home),
             models,

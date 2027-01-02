@@ -9,6 +9,7 @@ pub mod migration;
 pub mod office;
 pub mod replica;
 pub mod router;
+pub mod routing;
 pub mod skills;
 mod speed;
 pub use speed::FastMode;
@@ -121,6 +122,14 @@ pub struct ModelRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelOption {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ultrafast: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modalities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<String>,
     pub model: String,
     pub label: String,
     pub efforts: Vec<String>,
@@ -162,6 +171,10 @@ pub struct AgentRun {
     pub candidates: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reviewer: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviewer_effort: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reviewer_fast: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub verify: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -207,6 +220,7 @@ impl AgentRun {
         );
         for (model, effort, fast) in [
             (&self.model, &self.effort, self.fast),
+            (&self.reviewer, &self.reviewer_effort, self.reviewer_fast),
             (&self.front, &self.front_effort, self.front_fast),
         ] {
             Models {
@@ -291,10 +305,8 @@ impl Models {
         fn valid_effort(model: &str, effort: &str) -> bool {
             effort.is_empty()
                 || (!model.is_empty()
-                    && matches!(
-                        effort,
-                        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-                    ))
+                    && (routing::effort(effort)
+                        && (!AgentRun::external(model) || routing::LEVELS.contains(&effort))))
         }
         ensure!(
             valid_effort(&self.default, &self.effort)
@@ -536,6 +548,8 @@ pub enum Request {
     ModelCatalog,
     ModelPreferences,
     SetModelPreferences {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing: Option<routing::Routing>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fast_mode: Option<FastMode>,
         base: String,
@@ -907,6 +921,8 @@ pub enum Reply {
         options: Vec<ModelOption>,
     },
     Models {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing: Option<routing::Routing>,
         revision: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fast_mode: Option<FastMode>,
@@ -1113,6 +1129,8 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<routing::Trace>,
     /// The effective policy for this turn. "fast" is the latest requested tier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_mode: Option<FastMode>,

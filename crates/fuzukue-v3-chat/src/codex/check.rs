@@ -14,6 +14,7 @@ pub(crate) enum Suite {
     Cargo,
     Python,
     PythonTests,
+    Replay,
     Node,
 }
 
@@ -52,9 +53,25 @@ impl Suite {
     pub(crate) fn command(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::Cargo => ("cargo", &["test", "--workspace", "--locked", "--offline"]),
-            Self::Python | Self::PythonTests => {
+            Self::Python | Self::PythonTests | Self::Replay => {
                 let program = if cfg!(windows) { "python" } else { "python3" };
-                if self == Self::PythonTests {
+                if self == Self::Replay {
+                    (
+                        program,
+                        &[
+                            "-E",
+                            "-s",
+                            "-B",
+                            "-m",
+                            "unittest",
+                            "discover",
+                            "-s",
+                            "tests",
+                            "-p",
+                            "test_dogfood.py",
+                        ],
+                    )
+                } else if self == Self::PythonTests {
                     (
                         program,
                         &[
@@ -87,7 +104,7 @@ impl Suite {
                 .rev()
                 .find_map(|line| line.strip_prefix("# pass ")?.parse().ok())
                 .unwrap_or(0),
-            Self::Python | Self::PythonTests => {
+            Self::Python | Self::PythonTests | Self::Replay => {
                 let mut lines = output.lines().rev().filter(|s| !s.trim().is_empty());
                 let skipped = match lines.next() {
                     Some("OK") => 0,
@@ -214,7 +231,7 @@ impl Suite {
         // unittest emits its own report on stderr. Never count test-case
         // stdout as part of that report.
         let results = match self {
-            Self::Python | Self::PythonTests => err,
+            Self::Python | Self::PythonTests | Self::Replay => err,
             _ => out,
         };
         let count = self.passed(&String::from_utf8_lossy(&results));

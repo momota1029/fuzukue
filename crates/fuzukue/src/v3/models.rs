@@ -1,6 +1,7 @@
 //! Edit a local draft of the server-wide model policy. Only Save writes it.
 //! A stale revision never replaces newer settings or erases the draft.
 use crate::appearance::rgb;
+use fuzukue_v3::routing::{Crew, Family, Improve, Pace, Routing};
 use fuzukue_v3::{wire::Endpoint, FastMode, ModelOption, ModelRule, Models, Reply, Request};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
@@ -120,6 +121,8 @@ pub(super) struct Panel {
     apps: Rc<Vec<(String, String)>>,
     revision: Option<String>,
     stored: Models,
+    routing: Option<Routing>,
+    stored_policy: Option<Routing>,
     default: Entity<InputState>,
     rows: Vec<Row>,
     default_effort: String,
@@ -149,6 +152,8 @@ impl Panel {
             apps: Rc::new(apps),
             revision: None,
             stored: Models::default(),
+            routing: None,
+            stored_policy: None,
             default: Self::field("", tr!("v3-cli-default"), w, cx),
             rows: vec![],
             catalog: vec![],
@@ -230,9 +235,156 @@ impl Panel {
     }
 
     pub(super) fn unsaved(&self, cx: &App) -> bool {
-        self.busy() || self.stored != self.draft(cx) || self.fast_mode != self.stored_mode
+        self.busy()
+            || self.routing != self.stored_policy
+            || self.stored != self.draft(cx)
+            || self.fast_mode != self.stored_mode
     }
 
+    fn routing_choices(&self, p: &Routing, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
+        let disabled = disabled || self.revision.is_none();
+        let mut block = v_flex().flex_none().gap_2();
+        macro_rules! choices {
+            ($name:expr,$field:ident,$items:expr) => {{
+                let mut row = h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().w(px(94.)).font_semibold().child($name));
+                for (value, label) in $items {
+                    let active = p.$field == value;
+                    row = row.child(
+                        Button::new(format!("model-policy-{}-{value:?}", stringify!($field)))
+                            .small()
+                            .label(label)
+                            .disabled(disabled)
+                            .toggled(active)
+                            .when(active, |b| b.primary())
+                            .on_click(cx.listener(move |view, _, w, cx| {
+                                if !view.busy() && !w.has_marked_text(cx) && view.revision.is_some()
+                                {
+                                    if let Some(r) = &mut view.routing {
+                                        r.$field = value.clone();
+                                        if r.family != Family::Auto {
+                                            r.crew = Crew::Auto;
+                                            r.improve = Improve::Off;
+                                        }
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    );
+                }
+                block = block.child(row);
+            }};
+        }
+        choices!(
+            tr!("ai-family"),
+            family,
+            [
+                (Family::Auto, tr!("ai-latest")),
+                (Family::Astra, "Astra"),
+                (Family::Sol, "Sol"),
+                (Family::Luna, "Luna"),
+                (Family::Terra, "Terra"),
+                (Family::Fixed, tr!("ai-fixed"))
+            ]
+        );
+        if p.family != Family::Fixed {
+            if p.family == Family::Auto {
+                choices!(
+                    tr!("ai-crew"),
+                    crew,
+                    [
+                        (Crew::Auto, tr!("v3-speed-auto")),
+                        (Crew::Solo, tr!("ai-solo")),
+                        (Crew::Lead, tr!("ai-led")),
+                        (Crew::Direct, tr!("ai-direct"))
+                    ]
+                );
+                choices!(
+                    tr!("ai-improve"),
+                    improve,
+                    [
+                        (Improve::Off, tr!("ai-off")),
+                        (Improve::Observe, tr!("ai-observe")),
+                        (Improve::Repair, tr!("ai-repair")),
+                        (Improve::Active, tr!("ai-active")),
+                        (Improve::Astra, tr!("ai-astra"))
+                    ]
+                );
+            }
+            if self.advanced {
+                let mut efforts = vec![(String::new(), tr!("v3-speed-auto").to_owned())];
+                for e in fuzukue_v3::routing::LEVELS
+                    .into_iter()
+                    .chain(["ultra", "persistent"])
+                {
+                    if p.effort == e
+                        || self
+                            .catalog
+                            .iter()
+                            .any(|m| m.efforts.iter().any(|v| v == e))
+                    {
+                        efforts.push((e.to_string(), effort_label(e)));
+                    }
+                }
+                choices!(tr!("v3-model-effort"), effort, efforts);
+                choices!(
+                    tr!("ai-pace"),
+                    pace,
+                    [
+                        (Pace::Balanced, tr!("v3-speed-auto")),
+                        (Pace::Interactive, tr!("ai-priority")),
+                        (Pace::Save, tr!("ai-save"))
+                    ]
+                );
+                let mut row = h_flex().flex_wrap().gap_2();
+                for (i, (active, label)) in [
+                    (p.quota, tr!("ai-quota")),
+                    (p.adaptive, tr!("ai-adapt")),
+                    (p.ultrafast, tr!("ai-ultra")),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    row = row.child(
+                        Button::new(format!("ai-option-{i}"))
+                            .small()
+                            .label(format!("{} {label}", if active { "✓" } else { "○" }))
+                            .disabled(
+                                disabled
+                                    || (i == 2
+                                        && !active
+                                        && !self.catalog.iter().any(|m| m.ultrafast)),
+                            )
+                            .when(active, |b| b.primary())
+                            .on_click(cx.listener(move |view, _, w, cx| {
+                                if !view.busy() && !w.has_marked_text(cx) && view.revision.is_some()
+                                {
+                                    if let Some(r) = &mut view.routing {
+                                        match i {
+                                            0 => r.quota = !r.quota,
+                                            1 => r.adaptive = !r.adaptive,
+                                            _ => r.ultrafast = !r.ultrafast,
+                                        }
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    );
+                }
+                block = block.child(row);
+            }
+            block = block.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(13.))
+                    .whitespace_normal()
+                    .child(tr!("ai-help")),
+            );
+        }
+        block
+    }
     fn busy(&self) -> bool {
         matches!(self.status, Status::Loading | Status::Saving)
     }
@@ -271,7 +423,10 @@ impl Panel {
                         revision,
                         models,
                         fast_mode,
+                        routing,
                     }) => {
+                        this.stored_policy = routing.clone();
+                        this.routing = routing;
                         this.stored_mode = fast_mode;
                         this.fast_mode = fast_mode;
                         if !save {
@@ -312,7 +467,9 @@ impl Panel {
             return;
         };
         let models = self.draft(cx);
-        if (models != self.stored || self.fast_mode != self.stored_mode)
+        if (self.routing != self.stored_policy
+            || models != self.stored
+            || self.fast_mode != self.stored_mode)
             && models.validate_codex().is_ok()
         {
             self.request(
@@ -323,6 +480,7 @@ impl Panel {
                         base,
                         models,
                         fast_mode: self.fast_mode,
+                        routing: self.routing.clone(),
                     }
                 },
                 w,
@@ -577,13 +735,12 @@ impl Panel {
                 )
             })
             .when(!self.legacy, |f| {
-                f.child(div().w(px(102.)).flex_none().child(self.select(
-                    Field::Effort,
-                    index,
-                    effort,
-                    disabled,
-                    cx,
-                )))
+                f.child(
+                    div()
+                        .w(px(if index.is_none() { 132. } else { 102. }))
+                        .flex_none()
+                        .child(self.select(Field::Effort, index, effort, disabled, cx)),
+                )
             })
     }
 
@@ -648,7 +805,9 @@ impl Render for Panel {
         let disabled =
             self.busy() || (self.revision.is_none() && !matches!(self.status, Status::Conflict));
         let draft = self.draft(cx);
-        let changed = self.stored != draft || self.fast_mode != self.stored_mode;
+        let changed = self.routing != self.stored_policy
+            || self.stored != draft
+            || self.fast_mode != self.stored_mode;
         let invalid = draft.validate_codex().err();
         let (status, color) = match &self.status {
             Status::Loading => (tr!("v3-loading").to_owned(), MUTED),
@@ -701,6 +860,9 @@ impl Render for Panel {
                             })),
                     ),
             )
+            .when_some(self.routing.as_ref(), |f, r| {
+                f.child(self.routing_choices(r, disabled, cx))
+            })
             .when_some(self.fast_mode, |form, current| {
                 let mut modes = h_flex()
                     .flex_wrap()
@@ -761,7 +923,19 @@ impl Render for Panel {
                     .flex_none()
                     .gap_3()
                     .py_2()
-                    .child(div().font_semibold().child(tr!("v3-model-front")))
+                    .child(
+                        div().font_semibold().child(
+                            if self
+                                .routing
+                                .as_ref()
+                                .is_some_and(|p| p.family != Family::Fixed)
+                            {
+                                tr!("ai-backup")
+                            } else {
+                                tr!("v3-model-front")
+                            },
+                        ),
+                    )
                     .child(
                         div()
                             .flex_1()

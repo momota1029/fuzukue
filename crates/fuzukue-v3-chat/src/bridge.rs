@@ -148,6 +148,32 @@ fn material(key: &str) -> bool {
             Some("pdf" | "md" | "txt")
         )
 }
+// Permission and path checks always precede lookup. Only identical verified
+// content shares extraction, within this process and a bounded memory budget.
+fn cached_pdf(bytes: &[u8]) -> Result<std::sync::Arc<String>> {
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+    };
+    type Pages = VecDeque<(String, Arc<String>)>;
+    static CACHE: Mutex<Pages> = Mutex::new(VecDeque::new());
+    let key = fuzukue_v3::stamp(bytes);
+    if let Some((_, text)) = CACHE.lock().unwrap().iter().find(|(k, _)| *k == key) {
+        return Ok(text.clone());
+    }
+    let text = Arc::new(super::workspace::pdf_text(bytes)?);
+    let mut pages = CACHE.lock().unwrap();
+    while pages.len() >= 8
+        || pages.iter().map(|(_, s)| s.len()).sum::<usize>() + text.len() > 12 * 1024 * 1024
+    {
+        if pages.pop_front().is_none() {
+            break;
+        }
+    }
+    pages.push_back((key, text.clone()));
+    Ok(text)
+}
+
 impl Project {
     pub fn query(&self, op: &WorkspaceOp) -> Result<Value> {
         match op {
@@ -292,7 +318,7 @@ impl Project {
         let bytes = self.read_bytes(rel, pdf)?;
         let extracted;
         let text = if pdf {
-            extracted = super::workspace::pdf_text(&bytes)?;
+            extracted = cached_pdf(&bytes)?;
             extracted.as_str()
         } else {
             std::str::from_utf8(&bytes)?

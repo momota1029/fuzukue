@@ -21,6 +21,8 @@ pub(super) fn phase_tool() -> Value {
 pub(super) struct Speed {
     pub(super) policy: crate::fast::Policy,
     pub(super) allowed: bool,
+    pub(super) ultra: bool,
+    pub(super) blocked: bool,
     pub(super) effort: String,
     pub(super) pending: Option<(FastMode, bool, tokio::time::Instant)>,
     pub(super) applied: bool,
@@ -43,6 +45,8 @@ impl Speed {
         let allowed = config.models.default.fast;
         Some(Self {
             brief: policy.short,
+            ultra: config.plan.ultra,
+            blocked: config.plan.blocked || config.plan.batch,
             policy,
             allowed,
             effort: config.models.default.effort.clone(),
@@ -78,7 +82,10 @@ impl Speed {
     }
 
     pub(super) fn automatic(&self) -> bool {
-        self.allowed && !self.unsupported && *self.policy.mode.lock().unwrap() == FastMode::Auto
+        self.allowed
+            && !self.blocked
+            && !self.unsupported
+            && *self.policy.mode.lock().unwrap() == FastMode::Auto
     }
 
     pub(super) fn needs_update(&self) -> bool {
@@ -91,7 +98,7 @@ impl Speed {
     }
 
     fn resume(&mut self) -> bool {
-        if !self.active.is_empty() || self.expensive_step {
+        if self.blocked || !self.active.is_empty() || self.expensive_step {
             return false;
         }
         if !self.policy.short {

@@ -195,7 +195,35 @@ fn append(items: &mut Vec<ModelOption>, page: &Value) -> Result<()> {
                     .any(|tier| tier["id"] == "priority" || tier["id"] == "fast")
             },
         );
+        if fuzukue_v3::AgentRun::external(id) || id.contains("sk-or-") {
+            continue;
+        }
+        let ultrafast = row["serviceTiers"].as_array().map_or_else(
+            || {
+                row["additionalSpeedTiers"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|t| t == "ultrafast"))
+            },
+            |v| v.iter().any(|t| t["id"] == "ultrafast"),
+        );
+        let modalities = row["inputModalities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str())
+            .filter(|v| matches!(*v, "text" | "image" | "audio"))
+            .take(3)
+            .map(String::from)
+            .collect();
+        let upgrade = row["upgrade"]
+            .as_str()
+            .filter(|u| valid_id(u))
+            .map(String::from);
         items.push(ModelOption {
+            ultrafast,
+            modalities,
+            upgrade,
+            is_default: row["isDefault"] == true,
             model: id.into(),
             label: label.into(),
             efforts,

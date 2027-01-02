@@ -97,6 +97,26 @@ pub fn conversation<T: 'static>(
                 &turn.attachments,
                 false,
             ));
+        if let Some(t) = &turn.trace {
+            let mut info = vec![t.task.clone(), t.reason.clone()];
+            if !t.team.is_empty() {
+                info.push(t.team.clone());
+            }
+            if t.improve != fuzukue_v3::routing::Improve::Off {
+                info.push(format!("Dogfood {:?}", t.improve));
+            }
+            if let Some(ms) = t.elapsed_ms {
+                info.push(format!("{:.1}s", ms as f64 / 1000.));
+            }
+            info.extend(t.checks.iter().cloned());
+            entry = entry.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .whitespace_normal()
+                    .child(info.join("  ·  ")),
+            );
+        }
         let has_commentary = turn
             .progress
             .iter()
@@ -547,13 +567,19 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
                 }),
         )
         .when(!model.is_empty(), |row| {
-            row.child(
-                div()
-                    .truncate()
-                    .min_w_0()
-                    .text_color(rgb(MUTED))
-                    .child(super::models::model_label(model, &turn.effort, turn.fast)),
-            )
+            row.child(div().truncate().min_w_0().text_color(rgb(MUTED)).child(
+                if turn.fast
+                    && turn.fast_mode == Some(fuzukue_v3::FastMode::Auto)
+                    && turn.trace.as_ref().is_some_and(|r| r.ultra)
+                {
+                    format!(
+                        "{} · Ultrafast",
+                        super::models::model_label(model, &turn.effort, false)
+                    )
+                } else {
+                    super::models::model_label(model, &turn.effort, turn.fast)
+                },
+            ))
         })
         .when(
             turn.fast_mode.is_some()

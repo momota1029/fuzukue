@@ -56,7 +56,7 @@ impl<'a> Input<'a> {
         rpc.send(json!({
             "id":self.request, "method":"turn/settings/update",
             "params":{"threadId":self.thread,"turnId":self.turn,
-                      "serviceTier":if fast { "priority" } else { "default" }}
+                      "serviceTier":if fast && speed.ultra && mode==FastMode::Auto {"ultrafast"} else if fast { "priority" } else { "default" }}
         }))
         .await
     }
@@ -214,7 +214,13 @@ impl<'a> Input<'a> {
                 if let Some(note) = note {
                     let _ = self.events.send(Event::Supplement(note)).await;
                 }
-                let tier = if fast { "Fast" } else { "通常速度" };
+                let tier = if fast && speed.ultra && mode == FastMode::Auto {
+                    "Ultrafast"
+                } else if fast {
+                    "Fast"
+                } else {
+                    "通常速度"
+                };
                 self.progress(&format!(
                     "この依頼の後続の推論に{tier}を指定しました（{}）。",
                     mode.label()

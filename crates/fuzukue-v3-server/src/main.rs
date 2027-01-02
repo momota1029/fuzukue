@@ -1,6 +1,7 @@
 //! Named document roots with independent conversations and layout sessions.
 mod bulletin;
 mod chat;
+mod continuity;
 mod development;
 mod folders;
 mod inbox;
@@ -30,6 +31,7 @@ const MAX_JOBS: usize = 24;
 
 #[derive(Clone)]
 struct Server {
+    memory: Arc<Mutex<fuzukue_v3::memory::Index>>,
     running: chat::Running,
     office: Arc<office::Office>,
     tickets: workspaces::Tickets,
@@ -148,7 +150,7 @@ impl Server {
             }
             Request::ModelCatalog => {
                 // No store lock while waiting for the host CLI.
-                let options = self.runtime.block_on(self.chat.catalog())?;
+                let options = self.runtime.block_on(self.chat.refresh_models(true))?;
                 Ok(Reply::ModelCatalog { options })
             }
             Request::Library => self.folders().library(),
@@ -502,8 +504,11 @@ impl Server {
                         base,
                         models,
                         fast_mode,
-                    } => s.set_models(&base, models, false, fast_mode),
-                    Request::SetModels { base, models } => s.set_models(&base, models, true, None),
+                        routing,
+                    } => s.set_models(&base, models, false, fast_mode, routing),
+                    Request::SetModels { base, models } => {
+                        s.set_models(&base, models, true, None, None)
+                    }
                     Request::WriteFile { path, base, bytes } => s.folders.write(&path, base, bytes),
                     Request::WritePdf { path, base, bytes } => {
                         s.folders.write_pdf(&path, base, bytes)
@@ -1032,6 +1037,7 @@ fn run(reply: &mut session::Announcement) -> Result<()> {
     let socket = TcpListener::bind(addr)?;
     let chat = chat.with_router(&home, &space);
     let server = Server {
+        memory: Default::default(),
         office: Arc::new(office::Office::open(&store.home)),
         running: Default::default(),
         tickets: Default::default(),
@@ -1049,6 +1055,14 @@ fn run(reply: &mut session::Announcement) -> Result<()> {
         runtime: runtime.handle().clone(),
         jobs: Arc::new(Semaphore::new(MAX_JOBS)),
     };
+    if !server.demo
+        && server.store.lock().unwrap().routing.family != fuzukue_v3::routing::Family::Fixed
+    {
+        let warm = server.chat.clone();
+        runtime.spawn(async move {
+            let _ = warm.refresh_models(false).await;
+        });
+    }
     let published = session::publish(&server, tls.is_some(), reply, owner)?;
     let inbox_store = Arc::downgrade(&server.store);
     runtime.spawn(async move {

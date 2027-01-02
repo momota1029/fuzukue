@@ -31,10 +31,7 @@ pub(super) struct Models {
 }
 
 pub(super) fn valid_effort(s: &str) -> bool {
-    matches!(
-        s,
-        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-    )
+    fuzukue_v3::routing::effort(s)
 }
 
 pub(super) fn valid_id(name: &str) -> bool {

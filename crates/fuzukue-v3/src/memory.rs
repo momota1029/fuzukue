@@ -262,10 +262,97 @@ fn terms(message: &str) -> Vec<String> {
 }
 
 fn find(home: &Path, terms: &[String], limit: usize, initial: bool) -> Result<Vec<Value>> {
-    let dir = directory(home)?;
+    rank(&directory(home)?, ids(home)?, terms, limit, initial)
+}
+// Index immutable record identities once per server. No conversation bodies
+// or personal notes are copied into another persistent store. Always re-read
+// and validate a selected record, even on a warm hit.
+#[derive(Default)]
+pub struct Index {
+    directory: PathBuf,
+    changed: Option<SystemTime>,
+    entries: std::collections::HashMap<String, Option<String>>,
+    groups: std::collections::HashMap<Option<String>, Vec<String>>,
+}
+impl Index {
+    fn refresh(&mut self, home: &Path, dir: &Path) -> Result<()> {
+        let changed = dir.metadata()?.modified().ok();
+        if dir == self.directory && changed.is_some() && changed == self.changed {
+            return Ok(());
+        }
+        if dir != self.directory {
+            *self = Default::default();
+            self.directory = dir.to_owned();
+        }
+        let mut next = std::collections::HashMap::new();
+        for id in ids(home)? {
+            let group = if let Some(key) = self.entries.remove(&id) {
+                key
+            } else if let Ok((record, _)) = load(dir, &id) {
+                match record.item {
+                    Item::Conversation { file, .. } => Some(file),
+                    Item::Note { .. } => None,
+                }
+            } else {
+                continue;
+            };
+            next.insert(id, group);
+        }
+        self.entries = next;
+        self.groups.clear();
+        for (id, k) in &self.entries {
+            self.groups.entry(k.clone()).or_default().push(id.clone());
+        }
+        self.changed = changed;
+        Ok(())
+    }
+    pub fn context(
+        &mut self,
+        home: &Path,
+        file: &str,
+        room: &str,
+        turn_ids: &[String],
+        message: &str,
+    ) -> Result<String> {
+        let dir = directory(home)?;
+        self.refresh(home, &dir)?;
+        let mut selected = self.groups.get(&None).cloned().unwrap_or_default();
+        // Old record format stores a room-qualified turn id, never the room
+        // itself. Only IDs belonging to this exact room are eligible.
+        let mut allowed = std::collections::HashSet::new();
+        for id in turn_ids {
+            let turn = if room.is_empty() {
+                id.clone()
+            } else {
+                stamp(serde_json::to_vec(&(room, id))?)
+            };
+            allowed.insert(stamp(serde_json::to_vec(&("conversation", file, turn))?));
+        }
+        if let Some(group) = self.groups.get(&Some(file.to_owned())) {
+            selected.extend(group.iter().filter(|id| allowed.contains(*id)).cloned());
+        }
+        let mut out = String::new();
+        for hit in rank(&dir, selected, &terms(message), 5, true)? {
+            let s = hit.to_string();
+            if out.len() + s.len() < MAX_CONTEXT {
+                out.push_str(&s);
+                out.push('\n');
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn rank(
+    dir: &Path,
+    ids: Vec<String>,
+    terms: &[String],
+    limit: usize,
+    initial: bool,
+) -> Result<Vec<Value>> {
     let mut hits = Vec::new();
     let mut recent_note: Option<(SystemTime, Value)> = None;
-    for id in ids(home)? {
+    for id in ids {
         // One corrupt file must not make the other records inaccessible.
         let Ok((record, time)) = load(&dir, &id) else {
             continue;
@@ -300,7 +387,7 @@ fn find(home: &Path, terms: &[String], limit: usize, initial: bool) -> Result<Ve
         if (initial && score == 0 && !note) || (!initial && score != terms.len()) {
             continue;
         }
-        let from = text.floor_char_boundary(first.unwrap_or(0).saturating_sub(88));
+        let from = text.floor_char_boundary(first.unwrap_or(0).saturating_sub(88).min(text.len()));
         let excerpt = clip(&text[from..], 420);
         let result = json!({"id":id,"kind":kind,"file":file,"title":title,"excerpt":excerpt});
         if initial && note && recent_note.as_ref().is_none_or(|(t, _)| time > *t) {
@@ -627,4 +714,32 @@ mod tests {
         assert_eq!(result["body"], "珈琲と紅茶");
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_context_is_bound_to_file_and_app_before_ranking() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut index = Index::default();
+    let t = |id: &str, text: &str| Turn {
+        id: id.into(),
+        message: "同じ命題".into(),
+        reply: text.into(),
+        phase: Phase::Done,
+        ..Default::default()
+    };
+    remember_in(home, "a.yu", "book", &t("1", "完備性"))?;
+    for i in 0..8 {
+        remember_in(home, "b.yu", "book", &t(&format!("{i}"), "有界性"))?;
+    }
+    remember_in(home, "a.yu", "studio", &t("1", "別の解釈"))?;
+    for _ in 0..2 {
+        let found = index.context(home, "a.yu", "book", &["1".into()], "命題")?;
+        assert!(
+            found.contains("完備性") && !found.contains("有界性") && !found.contains("別の解釈"),
+            "{found}"
+        );
+    }
+    Ok(())
 }

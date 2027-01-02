@@ -146,6 +146,8 @@ pub async fn prepare(
     if let Some(output) = config.prepare_input(&input)? {
         return Ok((output, None));
     }
+    config.adapt(&input, &mut run, &tx).await?;
+    run.validate()?;
     config.tools.clone_from(&run.tools);
     let length = input.message.len()
         + config.guide.as_deref().map_or(0, str::len)
@@ -213,7 +215,7 @@ pub async fn prepare(
     } else {
         primary.clone()
     };
-    let quick = config.speed.is_some() && config.light_input(&input);
+    let quick = config.speed.is_some() && (config.plan.quick || config.light_input(&input));
     // Dispatch is text-only. Long surveys and autonomous jobs are never cheap.
     let short_desk = !run.economy
         && !run.autonomous
@@ -414,7 +416,7 @@ pub async fn prepare(
     if git && workspace.is_none() {
         workspace = Some(open_workspace(&config, root).await?);
     }
-    let desk = desk.short_call(false);
+    let desk = desk.short_call(config.plan.quick);
     let team = survey.map(|findings| autonomous::Team::new(findings, desk.clone(), &jobs));
     let checks = checks::Checks::new(repair, &run, &input.message, team);
     let (reports, workspace, changes, consultation) =

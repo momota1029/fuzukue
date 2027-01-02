@@ -26,7 +26,7 @@ impl Config {
 
     pub(crate) fn short_call(mut self, short: bool) -> Self {
         if let Some(speed) = &mut self.speed {
-            speed.short = short;
+            speed.short = short && !self.plan.blocked && !self.plan.batch;
         }
         self
     }

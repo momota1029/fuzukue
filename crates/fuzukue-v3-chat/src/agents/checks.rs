@@ -35,11 +35,13 @@ impl Area {
 pub(super) struct Checks {
     repair: Config,
     reviewer: String,
+    review_model: crate::Model,
     verify: bool,
     request: String,
     summary: Vec<String>,
     pub(super) team: Option<Team>,
     consultation: Option<Value>,
+    replay: Option<(String, usize)>,
 }
 
 impl Checks {
@@ -47,11 +49,17 @@ impl Checks {
         Self {
             repair,
             reviewer: run.reviewer.clone(),
+            review_model: crate::Model::new(
+                run.reviewer.clone(),
+                run.reviewer_effort.clone(),
+                run.reviewer_fast,
+            ),
             verify: run.verify,
             request: request.to_owned(),
             summary: vec![],
             team,
             consultation: None,
+            replay: None,
         }
     }
 
@@ -81,6 +89,36 @@ impl Checks {
     }
 
     async fn integrate(&mut self, area: &Area, reports: &[String], tx: &Events) -> Result<String> {
+        if self.verify
+            && !matches!(
+                self.repair.plan.improve,
+                fuzukue_v3::routing::Improve::Off | fuzukue_v3::routing::Improve::Observe
+            )
+        {
+            let files = area.git(|ws| ws.original_files()).await?;
+            let msg = if files.iter().any(|p| p == "tests/test_dogfood.py") {
+                let copy = area.git(|ws| ws.original_checkout()).await?;
+                let root = copy.path().canonicalize()?;
+                let digest = replay_digest(&root)?;
+                let cli = self
+                    .repair
+                    .executable
+                    .as_deref()
+                    .context("検査用 CLI がありません")?;
+                let _slot = self.repair.slots.acquire().await?;
+                progress(tx, "修正前の複製で操作シナリオを再生します").await;
+                let before = codex::check::Suite::Replay.run(cli, &root).await?;
+                self.replay = Some((digest, before.as_ref().copied().unwrap_or_default()));
+                match before {
+                    Ok(n) => format!("修正前の再現試験 {n} 件合格"),
+                    Err(issue) => format!("修正前の再現試験未合格 · {issue}"),
+                }
+            } else {
+                "tests/test_dogfood.py がないため、実操作の自動再生は未実施".to_owned()
+            };
+            let _ = tx.send(crate::Event::Check(msg.clone())).await;
+            self.summary.push(msg);
+        }
         let count = reports.len();
         area.git(move |ws| (0..count).try_for_each(|index| ws.capture(index)))
             .await?;
@@ -133,6 +171,12 @@ impl Checks {
             }
             let verdict = self.review(area, tx).await?;
             if verdict.approved {
+                let _ = tx
+                    .send(crate::Event::Check(format!(
+                        "差分確認 · {} {}",
+                        self.reviewer, self.review_model.effort
+                    )))
+                    .await;
                 self.summary
                     .push(format!("レビュー（{}）承認", self.reviewer));
                 return Ok(stat);
@@ -155,7 +199,17 @@ impl Checks {
         task: &str,
         issue: serde_json::Value,
     ) -> Result<()> {
+        // The same family may repair and review only through separate
+        // isolated calls. Never add a provider to a manually selected team.
+        if self.repair.plan.team && self.repair.plan.adaptive {
+            if let Some(lead) = self.repair.plan.monitor.clone() {
+                self.repair = self.repair.clone().with_model(lead).short_call(false);
+            }
+        }
         let model = super::label(&self.repair.models.default.id);
+        let _ = tx
+            .send(crate::Event::Check(format!("{task} · {model}")))
+            .await;
         progress(tx, &format!("{task}を {model} に依頼します")).await;
         let _slot = self.repair.slots.acquire().await?;
         let copy = area.git(|ws| ws.checkout()).await?;
@@ -214,8 +268,25 @@ impl Checks {
                 Err(issue) => return Ok(Err(issue)),
             }
         }
-        self.summary
-            .push(format!("検査合格 · {}", results.join("、")));
+        if let Some((digest, before)) = &self.replay {
+            // Start with a fresh copy after every repair. The scenario must
+            // still be the exact tracked file from the original checkout.
+            let copy = area.git(|ws| ws.checkout()).await?;
+            let root = copy.path().canonicalize()?;
+            ensure!(
+                replay_digest(&root)? == *digest,
+                "再現試験が変更されました。統合を中止します"
+            );
+            progress(tx, "修正後の別の複製で同じ操作シナリオを再生します").await;
+            match codex::check::Suite::Replay.run(cli, &root).await? {
+                Ok(n) if n >= *before => results.push(format!("操作再生 {n} 件")),
+                Ok(_) => return Ok(Err("修正前より再現試験数が減りました".into())),
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        let msg = format!("検査合格 · {}", results.join("、"));
+        let _ = tx.send(crate::Event::Check(msg.clone())).await;
+        self.summary.push(msg);
         Ok(Ok(()))
     }
 
@@ -230,7 +301,7 @@ impl Checks {
             let reply = providers::complete(
                 &self.repair,
                 &self.reviewer,
-                "",
+                &self.review_model.effort,
                 &format!("{REVIEW}\n{data}"),
                 None,
                 tx,
@@ -245,10 +316,11 @@ impl Checks {
             serde_json::from_str(body)
                 .map_err(|_| anyhow::anyhow!("レビュー結果を読み取れません"))?
         } else {
-            let config =
-                self.repair
-                    .clone()
-                    .with_preferences(self.reviewer.clone(), String::new(), vec![]);
+            let config = self
+                .repair
+                .clone()
+                .with_model(self.review_model.clone())
+                .short_call(self.repair.plan.quick && data.len() < 12000);
             let cli = config
                 .executable
                 .as_deref()
@@ -262,4 +334,14 @@ impl Checks {
         );
         Ok(verdict)
     }
+}
+
+fn replay_digest(root: &std::path::Path) -> Result<String> {
+    let path = root.join("tests/test_dogfood.py");
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= 512 * 1024 && path.canonicalize()? == path,
+        "再現試験のファイルを確認してください"
+    );
+    Ok(fuzukue_v3::stamp(std::fs::read(path)?))
 }

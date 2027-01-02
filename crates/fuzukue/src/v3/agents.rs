@@ -566,8 +566,8 @@ impl Panel {
         let reviewer = ModelField::new(
             Role::Reviewer,
             &initial.reviewer,
-            String::new(),
-            false,
+            initial.reviewer_effort,
+            initial.reviewer_fast,
             w,
             cx,
         );
@@ -666,6 +666,8 @@ impl Panel {
                         tr!("v3-agent-reviewer-required")
                     );
                     run.reviewer = self.reviewer.id(cx)?;
+                    run.reviewer_effort.clone_from(&self.reviewer.effort);
+                    run.reviewer_fast = self.reviewer.fast;
                 }
                 run.tools.clone_from(&self.tools);
                 run.verify = self.verify;
@@ -1052,8 +1054,7 @@ impl Panel {
                         row.child(self.menu(role, false, cx))
                     })
                     .when(
-                        role != Role::Reviewer
-                            && field.provider == Provider::Codex
+                        field.provider == Provider::Codex
                             && (field.fast
                                 || models::supports_fast(
                                     &self.catalog,
@@ -1079,10 +1080,8 @@ impl Panel {
                             )
                         },
                     )
-                    .when(role != Role::Reviewer, |row| {
-                        row.child(hint(tr!("v3-model-effort")))
-                            .child(self.menu(role, true, cx))
-                    }),
+                    .child(hint(tr!("v3-model-effort")))
+                    .child(self.menu(role, true, cx)),
             )
         })
     }
@@ -1413,6 +1412,10 @@ mod tests {
             ["worker", "claude:sonnet", "openrouter:org/model", ""].map(|model| ModelOption {
                 model: model.into(),
                 label: String::new(),
+                is_default: false,
+                ultrafast: false,
+                modalities: vec![],
+                upgrade: None,
                 efforts: vec![],
                 supports_fast: false,
             });
