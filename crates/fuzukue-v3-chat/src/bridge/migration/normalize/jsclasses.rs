@@ -2105,6 +2105,51 @@ fn japanese_soft_endline_before_linked_caption() {
     );
 }
 
+#[test]
+fn japanese_soft_endline_before_linked_number() {
+    let macros = std::collections::BTreeMap::from([
+        (
+            "see".into(),
+            (1, r"\hyperref[#1]{\textsf{(\ref*{#1})}}".into()),
+        ),
+        (
+            "page".into(),
+            (1, r"\hyperref[#1]{\textsf{p.\pageref*{#1}}}".into()),
+        ),
+        ("plain".into(), (1, r"\hyperref[#1]{\ref*{#1}}".into())),
+        ("block".into(), (1, r"\hyperref[#1]{\ref*{#1}}\par".into())),
+        ("nested".into(), (1, r"\hyperref[#1]{\par\ref*{#1}}".into())),
+    ]);
+    let join = |s| Japanese::joined_line(None, "末尾．", "末尾．", s, &macros);
+    assert_eq!(join("\n  \\see{eq}"), Some(r"\see{eq}"));
+    assert_eq!(join("\r\n\\page{sec}"), Some(r"\page{sec}"));
+    assert_eq!(join("\n\\plain{eq}"), Some(r"\plain{eq}"));
+    assert_eq!(join("\n\n\\page{sec}"), None);
+    assert_eq!(join("\n\\block{s}"), None);
+    assert_eq!(join("\n\\nested{s}"), None);
+    assert_eq!(
+        Japanese::joined_line(None, "末尾． ", "末尾． ", "\n\\see{eq}", &macros),
+        None
+    );
+}
+
+// A one-argument number or page link stays inline even when its
+// caption wraps the number in a font command. Require the entire
+// body to be a link, including the absence of any trailing block.
+fn linked_number(body: &str) -> bool {
+    let Some((caption, "")) = body.trim().strip_prefix(r"\hyperref[#1]").and_then(group) else {
+        return false;
+    };
+    let value = match caption.trim().strip_prefix(r"\textsf").and_then(group) {
+        Some((text, "")) => text,
+        _ => caption,
+    };
+    matches!(
+        value.trim(),
+        r"\ref*{#1}" | r"(\ref*{#1})" | r"\pageref*{#1}" | r"p.\pageref*{#1}"
+    )
+}
+
 impl Japanese {
     /// pTeX also drops a soft endline after a Japanese character at
     /// the end of a group. Inspect the input before a font command
@@ -2177,8 +2222,8 @@ impl Japanese {
                                 && super::Document::linked_caption_has_page(body).is_some();
                         }
                         *arity == 1
-                            && super::command(body.trim())
-                                .is_some_and(|(cmd, arg)| style(cmd) && arg.trim() == "{#1}")
+                            && (linked_number(body) || super::command(body.trim())
+                                .is_some_and(|(cmd, arg)| style(cmd) && arg.trim() == "{#1}"))
                     })
             });
         (rest.starts_with(japanese) || inline && !js.is_some_and(|doc| doc.xe)).then_some(rest)
