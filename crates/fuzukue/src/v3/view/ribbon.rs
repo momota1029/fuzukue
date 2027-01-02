@@ -84,6 +84,10 @@ fn tool(id: &str, title: &str, op: Op, on: bool, cx: &Cx) -> AnyElement {
         if !good {
             s.status = match op {
                 Op::Connect(_) => "接続する枠を始点、終点の順に Shift で2個選択。".into(),
+                Op::GridEdit("merge") => {
+                    "同じ行で結合する範囲をドラッグしてね。左端以外は空のセルが必要だよ。".into()
+                }
+                Op::GridEdit(_) => "行・列の範囲と紙面の空き、結合セルを確認してね。".into(),
                 Op::Space(_) => "間隔をそろえるには枠を3個以上選択。".into(),
                 Op::Step => "2個目以降の枠を選択。最初の枠の前には段階を作れません。".into(),
                 _ => "この操作に対応する枠を選択してね。組版中は完了後にもう一度。".into(),
@@ -336,13 +340,32 @@ impl Desk {
             }
             1 => {
                 d = d.child(draw);
+                for (title, k) in [
+                    ("矢印", "wire"),
+                    ("直線", "line"),
+                    ("抑制", "bar"),
+                    ("両矢印", "both"),
+                    ("四角形", "rect"),
+                    ("角丸", "round"),
+                    ("楕円", "ellipse"),
+                    ("三角", "triangle"),
+                    ("太矢印", "arrow"),
+                ] {
+                    d = d.child(tool(
+                        &format!("draw-{k}"),
+                        title,
+                        Draw(k),
+                        p.tool_name() == Some(k),
+                        cx,
+                    ))
+                }
+                if p.tool_name().is_some() {
+                    d = d.child(label("紙面をドラッグ　Esc で中止"))
+                }
                 for (name, item) in [
                     ("画像", Item::Image),
                     ("数式", Item::Formula),
                     ("表の行", Item::Table),
-                    ("四角", Item::Rect),
-                    ("円", Item::Circle),
-                    ("線", Item::Line),
                     ("新規スライド", Item::Slide),
                 ] {
                     d = d.child(add(name, item));
@@ -360,6 +383,39 @@ impl Desk {
                     .child(btn("r-master", "マスター", false, cx, |s, w, cx| {
                         s.master(w, cx)
                     }))
+                    .child(btn(
+                        "r-slide-bg",
+                        "スライドの背景…",
+                        false,
+                        cx,
+                        |s, w, cx| {
+                            let Some((doc, slides)) = s.paper.read(cx).slide_data(cx) else {
+                                return;
+                            };
+                            let Some(i) = slides
+                                .iter()
+                                .position(|r| r.first <= s.page && s.page <= r.last)
+                            else {
+                                return;
+                            };
+                            let now = board::compact::background(&doc, i).map_or(0xffffff, |v| v.1);
+                            s.prompt_patch(
+                                "スライドの背景　#RRGGBB / R,G,B",
+                                format!("#{now:06X}"),
+                                doc.clone(),
+                                move |v| {
+                                    board::compact::set_background(
+                                        &doc,
+                                        &slides[i],
+                                        i,
+                                        fmt::color(v)?,
+                                    )
+                                },
+                                w,
+                                cx,
+                            )
+                        },
+                    ))
                     .child(menu("r-layout", "レイアウト", 11))
                     .child(btn("r-theme", "共通配色", false, cx, |s, w, cx| {
                         s.theme_dialog(w, cx)
@@ -441,6 +497,13 @@ impl Desk {
                             .child(action("矢印 →", Wire(1)))
                             .child(action("抑制 ⊣", Wire(2)))
                             .child(action("破線", Wire(3)))
+                            .child(action("直線", Wire(4)))
+                            .child(action("両矢印", Wire(5)))
+                            .child(action("接続解除", Detach))
+                            .child(action("反転", Reverse))
+                            .child(menu("wire-color", "線の色", 9))
+                            .child(action("細", Attribute("line", "1")))
+                            .child(action("太", Attribute("line", "3")))
                     }
                     Some("図の書式") => {
                         d = d
@@ -448,6 +511,31 @@ impl Desk {
                             .child(action("−", Crop(-5)))
                             .child(action("左回転", Rotate(-15)))
                             .child(action("右回転", Rotate(15)))
+                    }
+                    Some("図形の書式") if p.compact_kind().is_some() => {
+                        d = d
+                            .child(picker("shape-fill", "塗りつぶし…", 2))
+                            .child(action("塗りなし", Attribute("fill", "\"none\"")))
+                            .child(action("枠なし", Attribute("stroke", "\"none\"")))
+                            .child(action("細線", Attribute("line", "1")))
+                            .child(action("太線", Attribute("line", "3")))
+                            .child(picker("shape-size", "文字サイズ", 0))
+                            .child(menu("shape-ink", "文字色", 9))
+                            .child(action("文字入力", Edit))
+                    }
+                    Some("テーブル") if p.compact_kind() == Some("table") => {
+                        d = d
+                            .child(picker("cell-fill", "セルの塗りつぶし…", 2))
+                            .child(menu("table-ink", "文字色", 9))
+                            .child(action("行", Scope(1)))
+                            .child(action("列", Scope(2)))
+                            .child(action("表全体", Scope(3)))
+                            .child(action("結合", GridEdit("merge")))
+                            .child(action("分割", GridEdit("split")))
+                            .child(action("行＋", GridEdit("addrow")))
+                            .child(action("行−", GridEdit("delrow")))
+                            .child(action("列＋", GridEdit("addcol")))
+                            .child(action("列−", GridEdit("delcol")))
                     }
                     Some("テーブル") => {
                         d = d
@@ -1351,6 +1439,95 @@ impl Desk {
                     |s, _, _| s.navigator.ribbon.layers = false,
                 ));
         } else if let Some(r) = bounds {
+            if let Some(kind) = p.compact_kind() {
+                if kind == "wire" {
+                    col = col
+                        .child(section("線の書式"))
+                        .child(label(p.selection_label()))
+                        .child(tools(vec![("接続解除", Detach), ("反転", Reverse)]))
+                        .child(tools(vec![
+                            ("矢印", Wire(1)),
+                            ("抑制", Wire(2)),
+                            ("破線", Wire(3)),
+                        ]))
+                        .child(tools(vec![
+                            ("1 pt", Attribute("line", "1")),
+                            ("2 pt", Attribute("line", "2")),
+                            ("3 pt", Attribute("line", "3")),
+                        ]))
+                        .child(btn(
+                            "prop-wire-color",
+                            "線の色…",
+                            false,
+                            cx,
+                            |s, w, cx| s.value_dialog(1, w, cx),
+                        ))
+                        .child(label("端をドラッグしてつなぐ"))
+                        .child(label("中央で自由移動"));
+                } else {
+                    let grid = kind == "table";
+                    if grid {
+                        col = col
+                            .child(section("セルの書式"))
+                            .child(label(p.selection_label()))
+                            .child(tools(vec![
+                                ("行", Scope(1)),
+                                ("列", Scope(2)),
+                                ("表全体", Scope(3)),
+                            ]))
+                    } else {
+                        col = col.child(section("図形の書式")).child(tools(vec![
+                            ("四角", Attribute("shape", "\"rect\"")),
+                            ("角丸", Attribute("shape", "\"round\"")),
+                            ("楕円", Attribute("shape", "\"ellipse\"")),
+                        ]))
+                    }
+                    col = col
+                        .child(btn(
+                            "prop-fill",
+                            "塗りつぶし…",
+                            false,
+                            cx,
+                            |s, w, cx| s.value_dialog(2, w, cx),
+                        ))
+                        .child(tools(vec![
+                            ("透明", Attribute("fill", "\"none\"")),
+                            ("白", Attribute("fill", "\"white\"")),
+                            ("薄緑", Attribute("fill", "\"mint\"")),
+                        ]))
+                        .child(section(if grid { "罫線" } else { "枠線" }))
+                        .child(tools(vec![
+                            ("なし", Attribute("stroke", "\"none\"")),
+                            ("濃紺", Attribute("stroke", "\"navy\"")),
+                            ("濃緑", Attribute("stroke", "\"teal\"")),
+                        ]))
+                        .child(tools(vec![
+                            ("1 pt", Attribute("line", "1")),
+                            ("2 pt", Attribute("line", "2")),
+                            ("3 pt", Attribute("line", "3")),
+                        ]));
+                    if grid {
+                        col = col
+                            .child(tools(vec![
+                                ("結合", GridEdit("merge")),
+                                ("分割", GridEdit("split")),
+                            ]))
+                            .child(tools(vec![
+                                ("行を追加", GridEdit("addrow")),
+                                ("行を削除", GridEdit("delrow")),
+                            ]))
+                            .child(tools(vec![
+                                ("列を追加", GridEdit("addcol")),
+                                ("列を削除", GridEdit("delcol")),
+                            ]))
+                            .child(tools(vec![
+                                ("行高 −", RowHeight(-2)),
+                                ("行高 ＋", RowHeight(2)),
+                            ]))
+                    }
+                }
+                col = col.child(line())
+            }
             col = col
                 .child(section(&format!(
                     "{}　{count} 個",
@@ -1725,11 +1902,19 @@ impl Desk {
         let (name, initial) = match what {
             0 => ("文字サイズ　6～96 pt", f.pt.to_string()),
             1 => (
-                "文字色　#RRGGBB または R,G,B",
+                if paper.compact_kind() == Some("wire") {
+                    "線の色　#RRGGBB / R,G,B"
+                } else {
+                    "文字色　#RRGGBB または R,G,B"
+                },
                 format!("#{:06X}", f.ink.unwrap_or(0x232f3a)),
             ),
             _ => (
-                "背景色　#RRGGBB または R,G,B",
+                match paper.compact_kind() {
+                    Some("table") => "セルの塗りつぶし　#RRGGBB / R,G,B",
+                    Some("shape") => "図形の塗りつぶし　#RRGGBB / R,G,B",
+                    _ => "文字の背景色　#RRGGBB / R,G,B",
+                },
                 format!("#{:06X}", f.fill.unwrap_or(0xf2f2f2)),
             ),
         };

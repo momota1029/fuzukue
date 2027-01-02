@@ -154,6 +154,7 @@ impl Vector {
 #[derive(Default)]
 pub(super) struct Canvas {
     /// Snapped device pixels of the visible paper, when the host tracks them.
+    pub(super) background: Option<u32>,
     pub(super) width_px: Option<u32>,
     glyphs: HashMap<u32, Glyph>,
     pub(super) effects: Vec<super::board::Effect>,
@@ -335,7 +336,8 @@ impl Canvas {
         );
         let (width, height, scale) = raster_size(w, h, self.width_px);
         let mut paper = Pixmap::new(width, height).context("Invalid paper size")?;
-        paper.fill(Color::WHITE);
+        let [_, r, g, b] = self.background.unwrap_or(0xffffff).to_be_bytes();
+        paper.fill(Color::from_rgba8(b, g, r, 255));
         let mut paint = Paint::default();
         let mut turn = Transform::identity();
         let mut sheet = Transform::from_scale(scale, scale);

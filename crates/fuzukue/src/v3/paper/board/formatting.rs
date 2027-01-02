@@ -464,6 +464,25 @@ pub fn insert(
         value.replace('\n', "\\newline()")
     );
     let r = fit(&Content::parse(s, &b), r, sheet, fixed)?;
+    if s.contains("write_presentation") && !fuzukue_v3::layout::uses_frames(s) {
+        let sp = crate::indent::panel(s, at, nl(s));
+        let dim = if fixed {
+            format!(", width={}", r.w)
+        } else {
+            String::new()
+        };
+        return Some((
+            at..at,
+            format!(
+                "{}\\place(x={}, y={}{dim}, size=17){{{}}}{}",
+                sp.before,
+                r.x,
+                r.y,
+                value.replace('\n', "\\newline()"),
+                sp.after
+            ),
+        ));
+    }
     let tag = Meta {
         sizing: if fixed { 2 } else { 1 },
         ..Default::default()

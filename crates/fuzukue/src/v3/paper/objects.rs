@@ -2,6 +2,7 @@
 //! release owns undo, saving, source synchronisation and canonical reflow.
 use super::super::board::{self, BoxPt, Command, Object, Patch};
 use super::*;
+use board::compact::{self, Region};
 use board::formatting::{self, Change, Content};
 use gpui_kit::{
     component::{
@@ -40,12 +41,23 @@ pub(super) struct Board {
     grid: bool,
     no_snap: bool,
     place_text: bool,
+    tool: Option<&'static str>,
+    edge: Option<(usize, usize)>,
+    range: Option<Region>,
+    start_cell: Option<(usize, usize)>,
+    row_divider: bool,
+    copy_drag: bool,
     cell: Option<(usize, usize)>,
     divider: Option<(usize, usize)>,
 }
 impl Board {
     pub(super) fn reset(&mut self) {
         self.place_text = false;
+        self.range = None;
+        self.start_cell = None;
+        self.row_divider = false;
+        self.tool = None;
+        self.edge = None;
         self.cell = None;
         self.divider = None;
         self.selected.clear();
@@ -57,7 +69,11 @@ impl Board {
         self.drag.is_some()
     }
     pub(super) fn active(&self) -> bool {
-        self.place_text || self.tracking() || !self.selected.is_empty() || self.edit.is_some()
+        self.tool.is_some()
+            || self.place_text
+            || self.tracking()
+            || !self.selected.is_empty()
+            || self.edit.is_some()
     }
     pub(super) fn install(&mut self, p: &Page) {
         let next = board::objects(p);
@@ -68,6 +84,14 @@ impl Board {
             self.reset()
         }
         self.drag = None;
+        self.start_cell = None;
+        self.edge = None;
+        self.row_divider = false;
+        if let (Some(sel), [i]) = (self.range, self.selected.as_slice()) {
+            if next[*i].area(sel).is_none() {
+                self.range = None
+            }
+        }
         self.divider = None;
         self.page = p.index;
         self.all = next;
@@ -226,6 +250,40 @@ impl Paper {
     pub(crate) fn placing_text(&self) -> bool {
         self.board.place_text
     }
+    pub(crate) fn compact_kind(&self) -> Option<&'static str> {
+        let [i] = self.board.selected[..] else {
+            return None;
+        };
+        let o = self.board.all.get(i)?;
+        if o.wire().is_some() {
+            return Some("wire");
+        }
+        if o.grid().is_some() {
+            return Some("table");
+        }
+        if o.fig.is_some() {
+            return Some("shape");
+        }
+        None
+    }
+    pub(crate) fn tool_name(&self) -> Option<&'static str> {
+        self.board.tool
+    }
+    pub(crate) fn selection_label(&self) -> String {
+        if let Some([a, b, c, d]) = self.board.range {
+            return format!("{}行{}列 〜 {}行{}列", a + 1, b + 1, c + 1, d + 1);
+        }
+        if let [i] = self.board.selected[..] {
+            if let Some(w) = self.board.all[i].wire() {
+                return format!(
+                    "{} → {}",
+                    w.names[0].as_deref().unwrap_or("自由"),
+                    w.names[1].as_deref().unwrap_or("自由")
+                );
+            }
+        }
+        String::new()
+    }
     pub(crate) fn inspector(
         &self,
         cx: &App,
@@ -233,6 +291,19 @@ impl Paper {
         let page = self.checked(cx)?;
         let &i = self.board.selected.first()?;
         let o = self.board.all.get(i)?;
+        if let Some(f) = &o.fig {
+            let (paint, r) = if let (Some(t), Some([a, b, ..])) = (o.grid(), self.board.range) {
+                let cell = t.rows.get(a)?.cells.get(b)?;
+                (&cell.paint, cell.text.clone())
+            } else {
+                (&f.paint, o.body.clone())
+            };
+            let (op, cl) = fuzukue_v3::math::figures::wrap(paint);
+            let mut face =
+                Content::parse(&page.source, &format!("{op}{}{cl}", &page.source[r])).face();
+            face.fill = paint.fill;
+            return Some((o.kind(&page.source), face, o.sizing(), o.locked()));
+        }
         let t = Content::parse(&page.source, o.content(&page.source));
         let face = self
             .board
@@ -261,7 +332,13 @@ impl Paper {
                 let name = match o.kind(&p.source) {
                     "接続線" => "→  接続線".into(),
                     "図の書式" => "画像".into(),
-                    "図形の書式" => "図形".into(),
+                    "テーブル" if o.grid().is_some() => {
+                        let g = o.grid().unwrap();
+                        format!("表　{} 行 × {} 列", g.rows.len(), g.widths.len())
+                    }
+                    "図形の書式" => o.name().map(str::to_owned).unwrap_or_else(|| {
+                        format!("図形　{}", t.plain().chars().take(14).collect::<String>())
+                    }),
                     _ => t.plain().chars().take(26).collect(),
                 };
                 (i, name, self.board.selected.contains(&i), o.locked())
@@ -302,7 +379,59 @@ impl Paper {
             ids.clone(),
             dimensions(page),
         );
+        let region = self.board.range;
         Some(move |op| {
+            if let [i] = ids[..] {
+                let o = &all[i];
+                if o.locked() {
+                    return None;
+                }
+                if o.fig.is_some() && part.is_none() {
+                    let prop = |k, v| compact::property(&source, o, region, k, v);
+                    match op {
+                        Change::Fill(v) => return prop("fill", format!("\"{v:06X}\"")),
+                        Change::Ink(v) if o.wire().is_some() => {
+                            return prop("stroke", format!("\"{v:06X}\""))
+                        }
+                        Change::Ink(v) if o.grid().is_some() => {
+                            return prop("color", format!("\"{v:06X}\""))
+                        }
+                        Change::Point(n) if o.grid().is_some() && (6..=96).contains(&n) => {
+                            return prop("size", n.to_string())
+                        }
+                        _ => {}
+                    }
+                    if let (Some(t), Some([a, b, c, d])) = (o.grid(), region) {
+                        let mut edits = vec![];
+                        for row in &t.rows[a..=c] {
+                            for cell in &row.cells[b..=d] {
+                                let r = cell.text.clone();
+                                if r.is_empty() {
+                                    continue;
+                                }
+                                let value = formatting::change(
+                                    &source,
+                                    &source[r.clone()],
+                                    None,
+                                    op,
+                                    o.rect.w,
+                                )?;
+                                edits.push((r, value))
+                            }
+                        }
+                        return board::combine(&source, edits);
+                    }
+                }
+                if let (Some(t), Some([a, b, ..]), Some(r)) = (o.grid(), region, part.clone()) {
+                    let cell = t.rows[a].cells[b].text.clone();
+                    let at = cell.start - o.body.start;
+                    let target = r.start.checked_sub(at)?..r.end.checked_sub(at)?;
+                    return Some((
+                        cell.clone(),
+                        formatting::change(&source, &source[cell], Some(target), op, o.rect.w)?,
+                    ));
+                }
+            }
             board::plan_text(
                 &source,
                 &all,
@@ -345,7 +474,15 @@ impl Paper {
             self.board_changed(cx);
             return false;
         }
-        if !board::balanced(&value) || value.trim().is_empty() {
+        let single = self
+            .board
+            .selected
+            .first()
+            .and_then(|&i| self.board.all.get(i));
+        if !board::balanced(&value)
+            || (value.trim().is_empty() && !single.is_some_and(|o| o.permits_empty()))
+            || (single.is_some_and(|o| o.grid().is_some()) && value.contains(['&', '\n', '\r']))
+        {
             self.board.edit = Some(inline);
             cx.notify();
             return false;
@@ -387,6 +524,18 @@ impl Paper {
         let Some(page) = self.checked(cx) else { return };
         let o = &self.board.all[i];
         if o.locked() {
+            return;
+        }
+        if o.wire().is_some() {
+            return;
+        }
+        if let Some(table) = o.grid() {
+            let [a, b, ..] = self.board.range.unwrap_or([0; 4]);
+            let r = table.rows[a].cells[b].text.clone();
+            let value = page.source[r.clone()].to_owned();
+            if let Some(rect) = o.area([a, b, a, b]) {
+                self.begin_input(r, rect, value, None, w, cx)
+            }
             return;
         }
         let raw = o.content(&page.source);
@@ -535,7 +684,76 @@ impl Paper {
             return false;
         };
         let snapshot = p.source.clone();
+        if let [i] = self.board.selected[..] {
+            let o = &self.board.all[i];
+            if !o.locked() {
+                if let Some(t) = o.grid() {
+                    let region = self
+                        .board
+                        .range
+                        .unwrap_or_else(|| compact::scope(t, [0; 4], 3));
+                    let edit = match cmd {
+                        Scope(kind) => {
+                            self.board.range = Some(compact::scope(t, region, kind));
+                            self.board_changed(cx);
+                            return true;
+                        }
+                        Column(d) => compact::resize(t, region[1], d, false),
+                        RowHeight(d) => compact::resize(t, region[0], d, true),
+                        GridEdit("clear") => board::combine(
+                            &snapshot,
+                            (region[0]..=region[2])
+                                .flat_map(|r| {
+                                    (region[1]..=region[3]).map(move |c| {
+                                        (t.rows[r].cells[c].text.clone(), String::new())
+                                    })
+                                })
+                                .collect(),
+                        ),
+                        GridEdit(k) => compact::table_edit(&snapshot, t, region, k),
+                        Attribute(k, v) => {
+                            compact::property(&snapshot, o, Some(region), k, v.to_string())
+                        }
+                        _ => None,
+                    };
+                    if let Some(patch) = edit {
+                        let mut temp = snapshot.to_string();
+                        temp.replace_range(patch.0.clone(), &patch.1);
+                        let Some(fig) = fuzukue_v3::math::figures::figures(&temp)
+                            .into_iter()
+                            .find(|f| f.call.start == o.call.start)
+                        else {
+                            return false;
+                        };
+                        let [x, y, w0, h] = fig.rect;
+                        if x + w0 > p.width_pt as i32 || y + h > p.height_pt as i32 {
+                            return false;
+                        }
+                        if matches!(cmd, GridEdit(_)) {
+                            self.board.range = None
+                        }
+                        return self.transact(patch, true, w, cx);
+                    }
+                    if matches!(
+                        cmd,
+                        Column(_) | RowHeight(_) | GridEdit(_) | Attribute(_, _)
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
         match cmd {
+            Draw(tool) => {
+                if fuzukue_v3::layout::uses_frames(&snapshot) {
+                    return false;
+                }
+                let mode = self.board.tool != Some(tool);
+                self.board.reset();
+                self.board.tool = mode.then_some(tool);
+                self.board.expected = Some(snapshot.clone());
+                self.input.update(cx, |e, cx| e.focus(w, cx));
+            }
             NewText => {
                 let mode = !self.board.place_text;
                 self.board.reset();
@@ -661,6 +879,7 @@ impl Paper {
                 "up" => Move(0, -d),
                 "right" => Move(d, 0),
                 "down" => Move(0, d),
+                "delete" | "backspace" if self.board.range.is_some() => GridEdit("clear"),
                 "delete" | "backspace" => Delete,
                 "enter" | "f2" => Edit,
                 _ if key
@@ -702,7 +921,19 @@ impl Paper {
         let unit = p.width_pt / f32::from(bounds.size.width).max(1.);
         let slop = (unit * 6.).ceil() as i32;
         let r = self.board.extent();
-        let adding = self.board.place_text;
+        let adding = self.board.place_text || self.board.tool.is_some();
+        let wire = self
+            .board
+            .selected
+            .first()
+            .filter(|_| self.board.selected.len() == 1)
+            .and_then(|&i| self.board.all[i].wire().map(|w| (i, w)));
+        let edge = wire.and_then(|(i, wire)| {
+            wire.points
+                .iter()
+                .position(|&(x, y)| (x - xy.0).abs() <= slop && (y - xy.1).abs() <= slop)
+                .map(|k| (i, k))
+        });
         let rotate = !adding
             && r.is_some_and(|r| {
                 self.board.selected.len() == 1
@@ -710,7 +941,7 @@ impl Paper {
                     && (xy.0 - r.x - r.w / 2).abs() <= slop
                     && (xy.1 - r.y + (20. * unit).round() as i32).abs() <= slop
             });
-        let grip = r.and_then(|b| {
+        let grip = r.filter(|_| wire.is_none()).and_then(|b| {
             b.handles()
                 .find(|&(x, y, _, _)| (xy.0 - x).abs() <= slop && (xy.1 - y).abs() <= slop)
         });
@@ -723,12 +954,43 @@ impl Paper {
             })
             .or_else(|| self.board.all.iter().rposition(|o| o.hit(xy.0, xy.1)));
         let shift = event.modifiers.shift;
-        let hit = hit.filter(|_| !adding);
+        let hit = edge.map(|v| v.0).or(hit).filter(|_| !adding);
+        let mut range = None;
+        let mut row_divider = false;
+        let mut start_cell = None;
         let (mut cell, mut divider) = (None, None);
         if let Some(i) = hit {
             let o = &self.board.all[i];
+            if let (Some(t), Some((a, b))) = (o.grid(), o.cell(xy)) {
+                let [l, top, cw, ch] = t.bounds(a, b);
+                let dx = xy.0 - o.rect.x;
+                let dy = xy.1 - o.rect.y;
+                let margin = dx.min(dy).min(o.rect.w - dx).min(o.rect.h - dy);
+                if grip.is_none() && margin > 3 {
+                    let (i0, j0) = if shift && self.board.selected == [i] {
+                        self.board.range.map(|r| (r[0], r[1])).unwrap_or((a, b))
+                    } else {
+                        (a, b)
+                    };
+                    range = Some([a.min(i0), b.min(j0), a.max(i0), b.max(j0)]);
+                    start_cell = Some((i0, j0));
+                    if self.board.selected == [i] && event.click_count == 1 && !shift {
+                        if (dx - l).abs() <= 3 && b > 0 {
+                            divider = Some((i, b - 1))
+                        } else if (dx - l - cw).abs() <= 3 && b + 1 < t.widths.len() {
+                            divider = Some((i, b + t.rows[a].cells[b].span - 1))
+                        } else if (dy - top).abs() <= 3 && a > 0 {
+                            divider = Some((i, a - 1));
+                            row_divider = true
+                        } else if (dy - top - ch).abs() <= 3 && a + 1 < t.rows.len() {
+                            divider = Some((i, a));
+                            row_divider = true
+                        }
+                    }
+                }
+            }
             let t = Content::parse(&p.source, o.content(&p.source));
-            if t.cells.len() > 1 {
+            if o.grid().is_none() && t.cells.len() > 1 {
                 let mut right = o.rect.x;
                 for (k, c) in t.cells.iter().enumerate() {
                     right += c.width;
@@ -767,8 +1029,16 @@ impl Paper {
         let mut handle = (0, 0);
         let mut original = None;
         self.board.cell = cell;
+        self.board.edge = edge;
+        self.board.range = range;
+        self.board.start_cell = start_cell;
+        self.board.row_divider = row_divider;
+        self.board.copy_drag = event.modifiers.alt;
         self.board.divider = divider;
-        if adding || divider.is_some() {
+        if let Some((i, _)) = edge {
+            self.board.selected = vec![i];
+            original = None;
+        } else if adding || divider.is_some() {
             self.board.selected.clear()
         } else if rotate {
             original = r
@@ -776,7 +1046,7 @@ impl Paper {
             handle = (a, b);
             original = r;
         } else if let Some(i) = hit {
-            if cell.is_some() && !shift {
+            if range.is_some() || cell.is_some() && !shift {
                 self.board.selected = vec![i]
             } else {
                 self.board.pick(i, shift);
@@ -786,7 +1056,7 @@ impl Paper {
                 self.open_inline(i, Some(point), w, cx);
                 return true;
             }
-            if self.board.selected.contains(&i) {
+            if range.is_none() && self.board.selected.contains(&i) {
                 original = self.board.extent()
             }
         } else if !shift {
@@ -845,14 +1115,43 @@ impl Paper {
             cx.notify();
             return true;
         }
-        let (x, y) = pt(page, fraction(pos, bounds));
+        let (mut x, mut y) = pt(page, fraction(pos, bounds));
+        let snapshot = page.source.clone();
+        let insertion = page.insertion();
         let size = dimensions(page);
         let g = self.board.drag.as_mut().unwrap();
+        x = x.clamp(0, size.w);
+        y = y.clamp(0, size.h);
+        if g.additive && (self.board.edge.is_some() || self.board.tool.is_some()) {
+            let (u, v) = self
+                .board
+                .edge
+                .and_then(|(i, k)| self.board.all[i].wire().map(|w| w.points[1 - k]))
+                .unwrap_or(g.from);
+            let (dx, dy) = (x - u, y - v);
+            if dx.abs() * 2 < dy.abs() {
+                x = u
+            } else if dy.abs() * 2 < dx.abs() {
+                y = v
+            } else {
+                let d = dx.abs().min(dy.abs());
+                x = u + d * dx.signum();
+                y = v + d * dy.signum()
+            }
+        }
         let d = (x - g.from.0, y - g.from.1);
         g.moving |= d.0.abs().max(d.1.abs()) >= 2;
         if g.moving {
-            if self.board.place_text || self.board.divider.is_some() {
+            if self.board.edge.is_some() || self.board.tool.is_some() {
+                g.current = BoxPt { x, y, w: 0, h: 0 }
+            } else if self.board.place_text || self.board.divider.is_some() {
                 g.current = BoxPt::rect(g.from, (x, y))
+            } else if let (Some((a, b)), [i]) =
+                (self.board.start_cell, self.board.selected.as_slice())
+            {
+                if let Some((c, d)) = self.board.all[*i].cell((x, y)) {
+                    self.board.range = Some([a.min(c), b.min(d), a.max(c), b.max(d)]);
+                }
             } else if let Some(r) = g.original.filter(|_| g.angle.is_some()) {
                 let (dx, dy) = ((x - r.x - r.w / 2) as f32, (r.y + r.h / 2 - y) as f32);
                 let deg = dx.atan2(dy).to_degrees();
@@ -887,7 +1186,37 @@ impl Paper {
         }
         if up {
             let g = self.board.drag.take().unwrap();
-            if self.board.place_text {
+            if let Some(tool) = self.board.tool.take() {
+                let (start, end) = if g.moving {
+                    (g.from, (x, y))
+                } else {
+                    let u = g.from.0.min(size.w - 124);
+                    let v = g.from.1.min(size.h - 56);
+                    (
+                        (u, v),
+                        (
+                            u + 120,
+                            v + if matches!(tool, "wire" | "line" | "bar" | "both") {
+                                0
+                            } else {
+                                50
+                            },
+                        ),
+                    )
+                };
+                if let Some(patch) =
+                    insertion.and_then(|at| compact::insert(&snapshot, at, tool, start, end))
+                {
+                    self.transact(patch, false, w, cx);
+                }
+            } else if let Some((i, k)) = self.board.edge.take() {
+                if g.moving {
+                    if let Some(edit) = compact::endpoint(&snapshot, &self.board.all, i, k, (x, y))
+                    {
+                        self.transact(edit, true, w, cx);
+                    }
+                }
+            } else if self.board.place_text {
                 self.board.place_text = false;
                 if let Some(at) = self.checked(cx).and_then(|p| p.insertion()) {
                     let fixed = g.moving && g.current.w >= 18;
@@ -907,10 +1236,26 @@ impl Paper {
                     self.begin_input(at..at, r, String::new(), Some(fixed), w, cx)
                 }
             } else if let Some((i, k)) = self.board.divider.take() {
-                self.board.cell = Some((i, k));
+                if self.board.all[i].grid().is_some() {
+                    self.board.range = Some(if self.board.row_divider {
+                        [k, 0, k, 0]
+                    } else {
+                        [0, k, 0, k]
+                    })
+                } else {
+                    self.board.cell = Some((i, k));
+                }
                 self.board.selected = vec![i];
                 if g.moving {
-                    self.operate(Command::Column(d.0), w, cx);
+                    self.operate(
+                        if self.board.row_divider {
+                            Command::RowHeight(d.1)
+                        } else {
+                            Command::Column(d.0)
+                        },
+                        w,
+                        cx,
+                    );
                 }
             } else if let Some(deg) = g.angle.filter(|_| g.moving) {
                 self.operate(Command::Rotate(deg), w, cx);
@@ -921,8 +1266,19 @@ impl Paper {
                 } else {
                     Command::Resize(g.current)
                 };
-                self.operate(cmd, w, cx);
+                if self.board.copy_drag
+                    && g.handle == (0, 0)
+                    && self.board.selected.len() == 1
+                    && self.board.all[self.board.selected[0]].wire().is_some()
+                {
+                    let o = &self.board.all[self.board.selected[0]];
+                    let v = o.shifted_copy(&snapshot, g.current);
+                    self.transact((o.call.end..o.call.end, v), false, w, cx);
+                } else {
+                    self.operate(cmd, w, cx);
+                }
             }
+            self.board.start_cell = None;
             self.board_changed(cx)
         } else {
             cx.notify()
@@ -1033,13 +1389,34 @@ impl Paper {
                 }
             }
         }
+        let selected_wire = if let [i] = self.board.selected[..] {
+            self.board.all[i].wire()
+        } else {
+            None
+        };
+        if let (Some(region), [i]) = (self.board.range, self.board.selected.as_slice()) {
+            if let Some(r) = self.board.all[*i].area(region) {
+                sheet = sheet.child(
+                    frame(r)
+                        .border_2()
+                        .border_color(green)
+                        .bg(gpui_kit::rgba(0x13817b29)),
+                )
+            }
+        }
         let mut outer = self.board.extent();
         if let Some(g) = self.board.drag.as_ref().filter(|g| g.moving) {
             if self.board.divider.is_some() {
                 sheet = sheet.child(
                     rule(
-                        0,
-                        if g.current.x < g.from.0 {
+                        usize::from(self.board.row_divider),
+                        if self.board.row_divider {
+                            if g.current.y < g.from.1 {
+                                g.current.y
+                            } else {
+                                g.current.y + g.current.h
+                            }
+                        } else if g.current.x < g.from.0 {
                             g.current.x
                         } else {
                             g.current.x + g.current.w
@@ -1047,6 +1424,21 @@ impl Paper {
                     )
                     .bg(guide),
                 )
+            } else if let Some(tool) = self
+                .board
+                .tool
+                .filter(|t| !matches!(*t, "wire" | "line" | "bar" | "both"))
+            {
+                let _ = tool;
+                sheet = sheet.child(
+                    frame(BoxPt::rect(g.from, (g.current.x, g.current.y)))
+                        .border_1()
+                        .border_color(green),
+                )
+            } else if self.board.start_cell.is_some()
+                || self.board.edge.is_some()
+                || self.board.tool.is_some()
+            {
             } else if g.original.is_some() {
                 outer = Some(g.current)
             } else {
@@ -1064,15 +1456,26 @@ impl Paper {
             }
         }
         for &i in &self.board.selected {
-            sheet = sheet.child(frame(self.board.preview(i)).border_1().border_color(green));
+            if selected_wire.is_none() {
+                sheet = sheet.child(frame(self.board.preview(i)).border_1().border_color(green));
+            }
         }
-        if let Some(g) = self
-            .board
-            .drag
-            .as_ref()
-            .filter(|g| g.moving && g.original.is_some())
-        {
+        if let Some(g) = self.board.drag.as_ref().filter(|g| {
+            g.moving
+                && (g.original.is_some() || self.board.edge.is_some() || self.board.tool.is_some())
+        }) {
             let mut wires = vec![];
+            if let Some((i, k)) = self.board.edge {
+                let mut pts = self.board.all[i].wire().unwrap().points;
+                pts[k] = (g.current.x, g.current.y);
+                if let Some(j) = compact::snap(&self.board.all, i, pts[k]) {
+                    sheet =
+                        sheet.child(frame(self.board.all[j].rect).border_2().border_color(guide))
+                }
+                wires.push((pts[0], pts[1]))
+            } else if matches!(self.board.tool, Some("line" | "wire" | "bar" | "both")) {
+                wires.push((g.from, (g.current.x, g.current.y)))
+            }
             for i in 0..self.board.all.len() {
                 if let Some((a, b)) = board::links(&self.board.all, &p.source, i) {
                     if self.board.selected.contains(&a) || self.board.selected.contains(&b) {
@@ -1141,7 +1544,37 @@ impl Paper {
                 .size_full(),
             );
         }
-        if let Some(r) = outer {
+        if let Some(wire) = selected_wire {
+            for (k, (mut x, mut y)) in wire.points.into_iter().enumerate() {
+                if let Some(g) = self.board.drag.as_ref().filter(|g| g.moving) {
+                    if self.board.edge.is_some_and(|(_, j)| j == k) {
+                        x = g.current.x;
+                        y = g.current.y
+                    } else if let Some(r) = g.original {
+                        x += g.current.x - r.x;
+                        y += g.current.y - r.y
+                    }
+                }
+                sheet = sheet.child(
+                    div()
+                        .absolute()
+                        .left(relative(x as f32 / p.width_pt))
+                        .top(relative(y as f32 / p.height_pt))
+                        .ml(px(-5.))
+                        .mt(px(-5.))
+                        .size(px(10.))
+                        .border_2()
+                        .border_color(green)
+                        .rounded_full()
+                        .cursor_move()
+                        .bg(if wire.names[k].is_some() {
+                            green
+                        } else {
+                            tone.background()
+                        }),
+                )
+            }
+        } else if let Some(r) = outer {
             if self.board.selected.len() == 1
                 && self.board.all[self.board.selected[0]].rotatable(&p.source)
             {
@@ -1192,8 +1625,14 @@ impl Paper {
             let x = r.x.min(p.width_pt as i32 - width - 4);
             let y = r.y.min(p.height_pt as i32 - 40);
             let invalid = edit.field.read(cx).value();
-            let bad =
-                (edit.draft.is_none() && invalid.trim().is_empty()) || !board::balanced(&invalid);
+            let bad = (edit.draft.is_none()
+                && invalid.trim().is_empty()
+                && !self
+                    .board
+                    .selected
+                    .first()
+                    .is_some_and(|&i| self.board.all[i].permits_empty()))
+                || !board::balanced(&invalid);
             sheet = sheet.child(
                 div()
                     .absolute()

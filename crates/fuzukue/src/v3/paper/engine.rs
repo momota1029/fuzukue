@@ -299,6 +299,13 @@ impl Canvas {
         let links = super::links::collect(&frame, page, book.count, book.width, book.height);
         self.images.update(images);
         self.state.effects = super::board::effects(&source, book);
+        self.state.background = book
+            .slides
+            .0
+            .iter()
+            .position(|r| r.first <= page && page < r.end)
+            .and_then(|i| super::board::compact::background(&source, i))
+            .map(|v| v.1);
         let pixels = self
             .state
             .draw_with_images(

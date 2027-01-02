@@ -4,6 +4,7 @@ use super::*;
 use anyhow::{ensure, Context, Result};
 use formatting::{Content, Run, COLORS};
 use std::io::{Cursor, Write};
+mod compact_xml;
 mod read;
 pub use read::import_file;
 const NS: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
@@ -106,6 +107,7 @@ fn shape(id: usize, name: &str, r: BoxPt, angle: i32, body: String, geometry: &s
 }
 #[derive(Default)]
 struct SlideXml {
+    background: Option<u32>,
     rels: Rels,
     parts: String,
     notes: Option<String>,
@@ -342,6 +344,7 @@ impl Deck {
             "ページサイズか段階が一致しません"
         );
         let mut out = SlideXml::default();
+        out.background = compact::background(s, self.pages.len()).map(|v| v.1);
         out.rels
             .add("slideLayout", "../slideLayouts/slideLayout1.xml");
         if notes {
@@ -426,6 +429,10 @@ impl Deck {
                     continue;
                 }
                 let id = i + 3;
+                if let Some(f) = &o.fig {
+                    self.figure(&mut out, id, s, &all, o, f);
+                    continue;
+                }
                 let b = o.content(s);
                 if let Some((a, z)) = links(&all, s, i) {
                     self.wire(&mut out, id, &all, a, z, o.meta.style);
@@ -522,7 +529,8 @@ impl Deck {
                     self.warn("添字は編集できる文字に変換")
                 }
                 let align = t.cells.first().map_or("left", |c| c.align.as_str());
-                let r = if o.meta.sizing == 3 {
+                // A tight mouse hit area is too narrow when Office substitutes fonts.
+                let r = if o.meta.sizing == 3 || align == "left" {
                     o.rect
                 } else {
                     o.visible()
@@ -637,8 +645,8 @@ impl Deck {
                 &format!("ppt/slides/slide{n}.xml"),
                 "presentationml.slide",
                 format!(
-                    "<p:sld {NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>{TREE}{}</p:spTree></p:cSld>{OVERRIDE}{effect}</p:sld>",
-                    p.parts
+                    "<p:sld {NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"{:06X}\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>{TREE}{}</p:spTree></p:cSld>{OVERRIDE}{effect}</p:sld>",
+                    p.background.unwrap_or(0xffffff),p.parts
                 ),
             )?;
             add(

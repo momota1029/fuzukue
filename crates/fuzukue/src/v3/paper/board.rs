@@ -4,7 +4,9 @@ use super::{engine::Page, mapping::original_offset, placement::target};
 use std::ops::Range;
 pub mod formatting;
 use formatting::{Change, Content};
+pub mod compact;
 pub mod office;
+use fuzukue_v3::math::figures::{self, Args, Figure};
 pub type Span = Range<usize>;
 pub type Patch = (Span, String);
 
@@ -72,9 +74,28 @@ struct Meta {
 }
 impl Meta {
     fn read(line: &str) -> Option<Self> {
-        let v = line
-            .trim()
-            .strip_prefix("// fz-object ")?
+        let raw = line.trim().strip_prefix("// fz-object ")?;
+        if raw.contains('=') {
+            let mut m = Self::default();
+            for item in raw.split_whitespace() {
+                let (key, value) = item.split_once('=')?;
+                let n = value.parse::<u64>().ok()?;
+                match key {
+                    "id" => m.id = n,
+                    "group" => m.group = n,
+                    "from" => m.ends[0] = n,
+                    "to" => m.ends[1] = n,
+                    "style" => m.style = n,
+                    "angle" if n < 360 => m.angle = n,
+                    "crop" if n <= 45 => m.crop = n,
+                    "fit" if n <= 3 => m.sizing = n,
+                    "locked" if n <= 1 => m.locked = n,
+                    _ => return None,
+                }
+            }
+            return Some(m);
+        }
+        let v = raw
             .split_whitespace()
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
@@ -106,19 +127,29 @@ impl Meta {
         if self == &Self::default() {
             return String::new();
         }
-        let extra = if self.sizing == 0 && self.locked == 0 {
-            String::new()
-        } else {
-            format!(" {} {}", self.sizing, self.locked)
-        };
-        format!(
-            "// fz-object {} {} {} {} {} {} {}{extra}{nl}",
-            self.id, self.group, self.ends[0], self.ends[1], self.style, self.angle, self.crop
-        )
+        let items = [
+            ("id", self.id),
+            ("group", self.group),
+            ("from", self.ends[0]),
+            ("to", self.ends[1]),
+            ("style", self.style),
+            ("angle", self.angle),
+            ("crop", self.crop),
+            ("fit", self.sizing),
+            ("locked", self.locked),
+        ];
+        let opts = items
+            .into_iter()
+            .filter(|(_, n)| *n != 0)
+            .map(|(k, n)| format!("{k}={n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("// fz-object {opts}{nl}")
     }
 }
 #[derive(Clone, Debug)]
 pub struct Object {
+    pub fig: Option<Figure>,
     pub rect: BoxPt,
     pub call: Span,
     pub body: Span,
@@ -174,6 +205,7 @@ impl Object {
             }
         }
         Some(Self {
+            fig: None,
             rect,
             call,
             body,
@@ -202,12 +234,30 @@ impl Object {
         }
     }
     pub fn hit(&self, x: i32, y: i32) -> bool {
+        if let Some(w) = self.wire() {
+            let [(a, b), (u, v)] = w.points;
+            let (dx, dy) = ((u - a) as f32, (v - b) as f32);
+            let (i, j) = ((x - a) as f32, (y - b) as f32);
+            let t = ((i * dx + j * dy) / (dx * dx + dy * dy).max(1.)).clamp(0., 1.);
+            return !self.locked() && (i - t * dx).hypot(j - t * dy) <= 6.;
+        }
         !self.locked() && self.ink.unwrap_or(self.rect).contains(x, y)
     }
     pub fn sizing(&self) -> u64 {
         self.meta.sizing
     }
     pub fn kind(&self, s: &str) -> &'static str {
+        if self.wire().is_some() {
+            return "接続線";
+        }
+        if self.grid().is_some() {
+            return "テーブル";
+        }
+        if self.fig.as_ref().is_some_and(|f| {
+            !f.shape.is_empty() || f.paint.fill.is_some() || f.paint.stroke.is_some()
+        }) {
+            return "図形の書式";
+        }
         let b = self.content(s);
         if self.meta.ends != [0, 0] || simple_arrow(b) {
             "接続線"
@@ -230,9 +280,10 @@ impl Object {
         self.meta.crop as i32
     }
     pub fn rotatable(&self, s: &str) -> bool {
-        !["\\link(", "\\jump(", "\\anchor(", "\\link_to("]
-            .iter()
-            .any(|q| self.content(s).contains(q))
+        self.fig.is_none()
+            && !["\\link(", "\\jump(", "\\anchor(", "\\link_to("]
+                .iter()
+                .any(|q| self.content(s).contains(q))
             && self.meta.ends == [0, 0]
     }
     fn indent<'a>(&self, s: &'a str) -> Option<&'a str> {
@@ -240,6 +291,54 @@ impl Object {
         prefix.trim().is_empty().then_some(prefix)
     }
     fn rewrite(&self, s: &str, r: BoxPt, body: Option<&str>, m: &Meta) -> String {
+        if let Some(f) = &self.fig {
+            let mut edits = vec![];
+            if let Some(v) = body {
+                edits.push((self.body.clone(), v.to_string()))
+            }
+            if let Some(w) = &f.wire {
+                for (j, (x, y)) in w.points.into_iter().enumerate() {
+                    if r != self.rect {
+                        let (dx, dy) = (r.x - self.rect.x, r.y - self.rect.y);
+                        edits.push(
+                            f.args
+                                .edit(&j.to_string(), format!("pt({},{})", x + dx, y + dy)),
+                        );
+                    }
+                }
+            } else {
+                for (k, (a, b)) in ["x", "y", "width", "height"]
+                    .into_iter()
+                    .zip(f.rect.into_iter().zip([r.x, r.y, r.w, r.h]))
+                {
+                    if a != b && (f.args.items.contains_key(k) || body.is_none()) {
+                        edits.push(f.args.edit(k, b.to_string()))
+                    }
+                }
+            }
+            let mut raw = s[self.call.clone()].to_string();
+            if let Some((range, v)) = combine(s, edits) {
+                raw.replace_range(
+                    range.start - self.call.start..range.end - self.call.start,
+                    &v,
+                )
+            }
+            if m == &self.meta {
+                return format!("{}{raw}", &s[self.full.start..self.call.start]);
+            }
+            let indent = self.indent(s).unwrap_or("");
+            return format!(
+                "{}{}{}{}",
+                if self.full.start != self.call.start {
+                    indent
+                } else {
+                    ""
+                },
+                m.write(nl(s)),
+                if *m == Meta::default() { "" } else { indent },
+                raw
+            );
+        }
         let mut raw = s[self.call.clone()].to_string();
         if let Some(value) = body {
             raw.replace_range(
@@ -284,6 +383,10 @@ pub fn objects(p: &Page) -> Vec<Object> {
         return vec![];
     }
     let original = original_offset(&p.source);
+    let mut figures = figures::figures(&p.source)
+        .into_iter()
+        .map(|f| (f.call.start, f))
+        .collect::<std::collections::BTreeMap<_, _>>();
     a.panels
         .iter()
         .enumerate()
@@ -292,6 +395,12 @@ pub fn objects(p: &Page) -> Vec<Object> {
                 return None;
             }
             let src = f.source.as_ref()?;
+            if let Some(fig) = figures.remove(&original(src.command.start)?) {
+                if fig.rect != [f.x as i32, f.y as i32, f.width as i32, f.height as i32] {
+                    return None;
+                }
+                return Some(Object::from_figure(&p.source, fig));
+            }
             if !matches!(
                 src.resolve(&p.source, i, (f.x, f.y), (f.width, f.height)),
                 Some(target::Hit::Move(_))
@@ -467,6 +576,13 @@ pub fn transform(b: BoxPt, from: BoxPt, to: BoxPt) -> BoxPt {
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     Move(i32, i32),
+    Draw(&'static str),
+    Attribute(&'static str, &'static str),
+    Scope(usize),
+    RowHeight(i32),
+    GridEdit(&'static str),
+    Detach,
+    Reverse,
     Format(Change),
     Fit(u64),
     Lock,
@@ -622,6 +738,13 @@ pub fn balanced(t: &str) -> bool {
     depth.is_empty()
 }
 pub fn links(all: &[Object], s: &str, i: usize) -> Option<(usize, usize)> {
+    if let Some(w) = all[i].wire() {
+        let [a, b] = w.names.each_ref().map(|v| {
+            v.as_ref()
+                .and_then(|n| all.iter().position(|x| x.name() == Some(n.as_str())))
+        });
+        return Some((a?, b?));
+    }
     let m = &all[i].meta;
     if m.ends == [0, 0] {
         return chain(all, s, i);
@@ -653,6 +776,27 @@ pub fn plan_text(
         return None;
     }
     let area = bounds(all, ids)?;
+    if matches!(
+        cmd,
+        Connect(_) | Detach | Reverse | Attribute(_, _) | Wire(_)
+    ) {
+        if let Some(edit) = compact::action(s, all, ids, cmd) {
+            return Some(edit);
+        }
+        if ids.iter().any(|&i| all[i].wire().is_some()) {
+            return None;
+        }
+    }
+    if matches!(cmd, Format(_) | Style(_))
+        && ids
+            .iter()
+            .any(|&i| all[i].grid().is_some() || all[i].wire().is_some())
+    {
+        return None;
+    }
+    if matches!(cmd, Duplicate) && ids.iter().any(|&i| all[i].fig.is_some()) {
+        return compact::duplicate(s, all, ids, page);
+    }
     let mut rects = all.iter().map(|o| o.rect).collect::<Vec<_>>();
     let mut meta = all.iter().map(|o| o.meta.clone()).collect::<Vec<_>>();
     let mut bodies = vec![None; all.len()];
@@ -778,6 +922,12 @@ pub fn plan_text(
         Delete => {
             for (i, o) in all.iter().enumerate() {
                 if ids.contains(&i)
+                    || o.wire().is_some_and(|w| {
+                        w.names
+                            .iter()
+                            .flatten()
+                            .any(|n| ids.iter().any(|&j| all[j].name() == Some(n.as_str())))
+                    })
                     || links(all, s, i).is_some_and(|(a, b)| ids.contains(&a) || ids.contains(&b))
                 {
                     if o.content(s).contains("\\anchor(") || o.content(s).contains("\\slide_label(")
@@ -942,6 +1092,33 @@ pub fn plan_text(
     let mut draw = false;
     let mut wires = vec![];
     for i in 0..all.len() {
+        if let Some(w) = all[i].wire() {
+            if ids.contains(&i) && ids.len() > 1 {
+                let o = &all[i];
+                let mut patches = Vec::new();
+                for (j, (x, y)) in w.points.into_iter().enumerate() {
+                    if w.names[j]
+                        .as_ref()
+                        .is_some_and(|n| ids.iter().any(|&k| all[k].name() == Some(n.as_str())))
+                    {
+                        continue;
+                    }
+                    patches.push(o.fig.as_ref()?.args.edit(
+                        &j.to_string(),
+                        format!(
+                            "pt({},{})",
+                            x + rects[i].x - o.rect.x,
+                            y + rects[i].y - o.rect.y
+                        ),
+                    ))
+                }
+                if rects[i] != o.rect {
+                    changes.extend(patches);
+                    rects[i] = o.rect
+                }
+            }
+            continue;
+        }
         if let Some((a, b)) = links(all, s, i) {
             if rects[a] != all[a].rect
                 || rects[b] != all[b].rect
@@ -1300,6 +1477,24 @@ pub fn table(s: &str, at: usize, size: (f32, f32), frames: bool, tsv: &str) -> O
     let x = (w - width) / 2;
     let y = ((h - rows.len() as i32 * row_h) / 2).max(54);
     let name = if frames { "overlay" } else { "place" };
+    if !frames && s.contains("write_presentation") {
+        if rows
+            .iter()
+            .flatten()
+            .any(|t| t.contains(['&', '\\', '[', ']', '{', '}', '$', '\r']) || t.contains("//"))
+        {
+            return None;
+        }
+        let n = nl(s);
+        let sp = crate::indent::panel(s, at, n);
+        let pad = sp.indent;
+        let mut code=format!("{}\\place(x={x}, y={y}, width={width}){{{n}{pad}  \\table(height=26, size=15)[{}]{{{n}",sp.before,vec!["c";cols].join(","));
+        for row in rows {
+            code += &format!("{pad}    \\row[{}]{n}", row.join(" & "))
+        }
+        code += &format!("{pad}  }}{n}{pad}}}{}", sp.after);
+        return Some((at..at, code));
+    }
     let gid = new_id(s);
     let n = nl(s);
     let spacing = crate::indent::panel(s, at, n);
