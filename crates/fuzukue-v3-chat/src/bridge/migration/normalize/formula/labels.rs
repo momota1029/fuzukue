@@ -46,6 +46,29 @@ fn label_key(key: &str) -> bool {
 }
 
 impl Document {
+    // Share the recognition of an inline caption with the pTeX
+    // endline scanner. None denotes an unrelated definition.
+    pub(in super::super) fn linked_caption_has_page(body: &str) -> Option<bool> {
+        let compact = body.split_whitespace().collect::<String>();
+        let suffix = compact.strip_prefix(r"\hyperref[#1]{#2}")?;
+        if !suffix.is_empty() {
+            let mut note = suffix.strip_prefix(r"\,")?;
+            if let Some(color) = note.strip_prefix(r"\textcolor") {
+                let (_, rest) = group(color)?;
+                let (value, "") = group(rest)? else {
+                    return None;
+                };
+                note = value;
+            } else if let Some((value, "")) = group(note) {
+                note = value;
+            }
+            if note != r"\scriptsizep.\pageref*{#1}" {
+                return None;
+            }
+        }
+        Some(!suffix.is_empty())
+    }
+
     // Accept a plain hyperref and transparent two-argument shorthand.
     // The page suffix is an unlinked *logical* page, not a stored digit.
     // Do not guess a macro's meaning from its name.
@@ -59,24 +82,7 @@ impl Document {
             if self.defaults.contains_key(cmd) || !body.contains(r"\hyperref") {
                 return None;
             }
-            let compact = body.split_whitespace().collect::<String>();
-            let suffix = compact.strip_prefix(r"\hyperref[#1]{#2}")?;
-            if !suffix.is_empty() {
-                let mut note = suffix.strip_prefix(r"\,")?;
-                if let Some(color) = note.strip_prefix(r"\textcolor") {
-                    let (_, rest) = group(color)?;
-                    let (value, "") = group(rest)? else {
-                        return None;
-                    };
-                    note = value;
-                } else if let Some((value, "")) = group(note) {
-                    note = value;
-                }
-                if note != r"\scriptsizep.\pageref*{#1}" {
-                    return None;
-                }
-            }
-            (group(t)?, !suffix.is_empty())
+            (group(t)?, Self::linked_caption_has_page(body)?)
         };
         let (caption, after) = group(tail)?;
         let caption = caption

@@ -2078,6 +2078,33 @@ fn equation_reference_joins_a_japanese_group_across_a_soft_endline() {
     assert_eq!(join("\n\n\\eqref{x}"), None);
 }
 
+#[test]
+fn japanese_soft_endline_before_linked_caption() {
+    let macros = std::collections::BTreeMap::from([
+        (
+            "jump".into(),
+            (
+                2,
+                r"\hyperref[#1]{#2}\,{\scriptsize p.\pageref*{#1}}".into(),
+            ),
+        ),
+        ("plain".into(), (2, r"\hyperref [#1] {#2}".into())),
+        ("block".into(), (2, r"\par\hyperref[#1]{#2}".into())),
+        ("end".into(), (2, r"\hyperref[#1]{#2}\par".into())),
+    ]);
+    let join = |s| Japanese::joined_line(None, "末尾．", "末尾．", s, &macros);
+    assert_eq!(join("\n  \\jump{s}{次}"), Some(r"\jump{s}{次}"));
+    assert_eq!(join("\r\n\\jump{s}{次}"), Some(r"\jump{s}{次}"));
+    assert_eq!(join("\n\n\\jump{s}{次}"), None);
+    assert_eq!(join("\n\\plain{s}{次}"), Some(r"\plain{s}{次}"));
+    assert_eq!(join("\n\\block{s}{次}"), None);
+    assert_eq!(join("\n\\end{s}{次}"), None);
+    assert_eq!(
+        Japanese::joined_line(None, "末尾． ", "末尾． ", "\n\\jump{s}{次}", &macros),
+        None
+    );
+}
+
 impl Japanese {
     /// pTeX also drops a soft endline after a Japanese character at
     /// the end of a group. Inspect the input before a font command
@@ -2142,6 +2169,13 @@ impl Japanese {
                         "nolinkurl" | "url" | "href" | "hyperref" | "pageref" | "ref" | "eqref" | "cref" | "Cref"
                     )
                     || macros.get(name).is_some_and(|(arity, body)| {
+                        // A linked caption, optionally followed by a page
+                        // number, also begins an inline run. Keep the break
+                        // if the link occurs inside a block-level wrapper.
+                        if *arity == 2 {
+                            return body.contains(r"\hyperref")
+                                && super::Document::linked_caption_has_page(body).is_some();
+                        }
                         *arity == 1
                             && super::command(body.trim())
                                 .is_some_and(|(cmd, arg)| style(cmd) && arg.trim() == "{#1}")
