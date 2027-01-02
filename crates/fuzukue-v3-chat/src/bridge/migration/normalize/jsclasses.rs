@@ -2083,6 +2083,16 @@ impl Japanese {
         self.writer_for(map, false)
     }
 
+    pub(super) fn supports_statement_counters(&self) -> bool {
+        matches!(self.writer.as_str(), "jsarticle" | "jsbook" | "jsreport")
+    }
+
+    pub(super) fn statement_equations(&mut self, series: &str) {
+        self.document_equations = false;
+        self.args.retain(|s| s != "section_equations=true");
+        self.args.push(format!(r#"equations="{series}""#));
+    }
+
     pub(super) fn writer_for(&self, map: &serde_json::Value, kernel_accents: bool) -> String {
         let mut args = self.args.clone();
         if kernel_accents

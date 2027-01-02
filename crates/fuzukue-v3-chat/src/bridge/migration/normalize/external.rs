@@ -53,11 +53,11 @@ impl<'a> Counters<'a> {
             } else {
                 n.to_string()
             };
-            parts.push(v);
             if let Some(prefix) = self.prefix.get(counter) {
-                parts.push((*prefix).to_owned());
+                parts.push(format!("{prefix}{v}"));
                 break;
             }
+            parts.push(v);
             let Some(&up) = self.parent.get(counter) else {
                 break;
             };
@@ -284,13 +284,14 @@ impl Catalog {
                     counters.unsupported.remove(key);
                     if body.trim() == format!(r"\Alph{{{key}}}") {
                         counters.letters.insert(key);
-                    } else if let Some(prefix) = body
-                        .trim()
-                        .strip_suffix(&format!(r".\arabic{{{key}}}"))
-                        .filter(|v| {
-                            !v.is_empty()
-                                && v.len() <= 12
-                                && v.bytes().all(|b| b.is_ascii_alphanumeric())
+                    } else if let Some(prefix) = super::statements::literal_prefix(key, body)
+                        .or_else(|| {
+                            let prefix = body.trim().strip_suffix(&format!(r"\arabic{{{key}}}"))?;
+                            let part = prefix.strip_suffix('.')?;
+                            (!part.is_empty()
+                                && part.len() <= 12
+                                && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+                            .then_some(prefix)
                         })
                     {
                         counters.prefix.insert(key, prefix);
@@ -769,6 +770,33 @@ mod tests {
             ("proofs", "B"),
         ] {
             assert_eq!(c.labels[k].as_ref().unwrap().1, n, "{k}");
+        }
+    }
+
+    #[test]
+    fn external_equations_restart_at_each_shared_statement() {
+        let mut c = Catalog::default();
+        c.add(
+            "ext-",
+            r"\newtheorem{itemno}{Item}\newtheorem{lem}[itemno]{Lemma}
+            \renewcommand{\theitemno}{P\arabic{itemno}}
+            \numberwithin{equation}{itemno}
+            \begin{document}
+            \begin{itemno}\label{first}A\end{itemno}
+            \begin{equation}\label{a}x=1\end{equation}
+            \begin{equation}\label{b}y=2\end{equation}
+            \begin{lem}\label{next}B\end{lem}
+            \begin{equation}\label{c}z=3\end{equation}
+            \end{document}",
+        );
+        for (key, number) in [
+            ("ext-first", "P1"),
+            ("ext-a", "P1.1"),
+            ("ext-b", "P1.2"),
+            ("ext-next", "P2"),
+            ("ext-c", "P2.1"),
+        ] {
+            assert_eq!(c.labels[key].as_ref().unwrap().1, number);
         }
     }
 

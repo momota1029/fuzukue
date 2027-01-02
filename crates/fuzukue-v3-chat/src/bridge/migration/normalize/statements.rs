@@ -56,6 +56,8 @@ fn only_plain_complete_proof_titles_become_string_arguments() {
 #[derive(Default)]
 pub(super) struct Statements {
     declarations: BTreeMap<String, (String, String)>,
+    prefixes: BTreeMap<String, String>,
+    equation_parent: Option<String>,
     // aliascnt gives one number series several independent reference names.
     // Resolve a live owner at declaration time, without following a graph
     // of commands from the input when a reference is printed.
@@ -185,6 +187,18 @@ pub(super) fn appendix_heading_settings(text: &str) -> Option<&str> {
     Some(rest)
 }
 
+// P\arabic{item} changes the printed form of the counter, not the
+// shared series. Never execute a macro or substitute another counter.
+pub(super) fn literal_prefix<'a>(series: &str, body: &'a str) -> Option<&'a str> {
+    let (prefix, number) = body.trim().split_once(r"\arabic")?;
+    let (counter, tail) = group(number)?;
+    (tail.is_empty()
+        && counter == series
+        && !prefix.is_empty()
+        && prefix.bytes().all(|b| b.is_ascii_alphabetic()))
+    .then_some(prefix)
+}
+
 impl Statements {
     pub(super) fn reindex(&mut self, position: impl Fn(usize) -> usize) {
         self.blocks = std::mem::take(&mut self.blocks)
@@ -309,10 +323,72 @@ impl Statements {
         self.declarations.insert(kind.into(), (title, family));
     }
 
+    fn document_series(&self, name: &str) -> bool {
+        !matches!(name, "document" | "section" | "chapter" | "equation")
+            && name.bytes().all(|b| b.is_ascii_alphabetic())
+            && self
+                .declarations
+                .get(name)
+                .is_some_and(|(_, family)| family.strip_prefix("texdoc-") == Some(name))
+    }
+
+    pub(super) fn within<'s>(&mut self, cmd: &str, args: &'s str) -> Option<&'s str> {
+        if !matches!(cmd, "numberwithin" | "counterwithin" | "counterwithout") {
+            return None;
+        }
+        let (counter, args) = group(args)?;
+        let (parent, tail) = group(args)?;
+        if counter == "equation" {
+            self.equation_parent = (cmd != "counterwithout" && self.document_series(parent))
+                .then(|| parent.to_owned());
+        }
+        Some(tail)
+    }
+
+    // Only used environments have a corresponding newtheorem in the
+    // draft. Its owner need not appear in the body when siblings share it.
+    pub(super) fn bind_counters(&mut self, js: Option<&mut jsclasses::Japanese>) -> bool {
+        if self.prefixes.is_empty() && self.equation_parent.is_none() {
+            return false;
+        }
+        let Some(js) = js.filter(|js| js.supports_statement_counters()) else {
+            self.prefixes.clear();
+            return false;
+        };
+        let used = self
+            .blocks
+            .values()
+            .filter_map(|(_, family)| family.strip_prefix("texdoc-"))
+            .collect::<super::BTreeSet<_>>();
+        self.prefixes.retain(|name, _| used.contains(name.as_str()));
+        if let Some(name) = self.equation_parent.as_deref().filter(|s| used.contains(s)) {
+            js.statement_equations(name);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn prefix_settings(&self) -> impl Iterator<Item = String> + '_ {
+        self.prefixes
+            .iter()
+            .map(|(series, prefix)| format!(r#"\counter_prefix("{series}", "{prefix}")"#))
+    }
+
     // A jsarticle can save \appendix, then restore plain letters in
     // \thesection and move 付録 to \@seccntformat. Only recognize a
     // literal wrapper around the saved command. Never execute its body.
     pub(super) fn counter_format(&mut self, decl: &super::Declaration<'_>) {
+        if let Some(series) = decl.name.strip_prefix("the") {
+            if series == "equation" {
+                self.equation_parent = None;
+            }
+            self.prefixes.remove(series);
+            if decl.cmd == "renewcommand" && decl.count == 0 && self.document_series(series) {
+                if let Some(prefix) = literal_prefix(series, decl.body) {
+                    self.prefixes.insert(series.into(), prefix.into());
+                }
+            }
+        }
         self.alphabetic(decl.name, decl.body);
         if self
             .saved_controls
@@ -1070,6 +1146,60 @@ impl Document {
         }
         Ok(Some(after))
     }
+}
+
+#[test]
+fn statement_counters_follow_the_series_used_in_the_body() -> Result<()> {
+    let source = r"\documentclass{jsarticle}
+\newtheorem{itemno}{項目}
+\newtheorem{claim}[itemno]{主張}
+\newtheorem{other}{別項}
+\renewcommand{\theitemno}{Ex\arabic{itemno}}
+\renewcommand{\theother}{B\arabic{other}}
+\counterwithin {equation} {itemno}
+\begin{document}
+\begin{claim}結論。\end{claim}
+\begin{equation}x=y\end{equation}
+\end{document}";
+    let settings = |source: &str| -> Result<_> {
+        let doc = Document::parse(source, false)?;
+        let writer = doc.layout.js.unwrap().writer(&Value::Null);
+        Ok((writer, doc.statements.prefix_settings().collect::<Vec<_>>()))
+    };
+    for class in ["jsarticle", "jsbook", "jsreport"] {
+        let (writer, commands) = settings(&source.replace("jsarticle", class))?;
+        assert!(writer.contains(r#"equations="itemno""#), "{writer}");
+        assert_eq!(commands, [r#"\counter_prefix("itemno", "Ex")"#]);
+    }
+    for unsupported in [
+        r"Ex\arabic{claim}",
+        r"\prefix\arabic{itemno}",
+        r"Ex\arabic{itemno}!",
+        r#"E"x\arabic{itemno}"#,
+    ] {
+        let (_, names) = settings(&source.replace(r"Ex\arabic{itemno}", unsupported))?;
+        assert!(names.is_empty());
+    }
+    for other in [
+        source.replace("jsarticle", "article"),
+        source.replace("jsarticle", "ltjsarticle"),
+        source.replace("jsarticle", "bxjsarticle"),
+        source.replace(r"\counterwithin", r"% \counterwithin"),
+        source.replace("{equation} {itemno}", "{equation} {other}"),
+        source.replace("{equation} {itemno}", "{equation} {claim}"),
+        source.replace(
+            r"\begin{document}",
+            r"\renewcommand{\theequation}{\arabic{equation}}\begin{document}",
+        ),
+        source.replace(
+            r"\begin{document}",
+            r"\counterwithout{equation}{itemno}\begin{document}",
+        ),
+    ] {
+        let (writer, _) = settings(&other)?;
+        assert!(!writer.contains("equations="), "{writer}");
+    }
+    Ok(())
 }
 
 #[test]

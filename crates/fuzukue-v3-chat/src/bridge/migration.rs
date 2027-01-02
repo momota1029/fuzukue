@@ -3425,6 +3425,38 @@ next word.
     }
 
     #[test]
+    fn js_statement_prefixes_and_dependent_equations_remain_editable() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsthm,amsmath,cleveref}
+\newtheorem{result}{項目}
+\renewcommand{\theresult}{P\arabic{result}}
+\newtheorem{lemma}[result]{補題}
+\newtheorem{fact}[result]{事実}
+\numberwithin{equation}{result}
+\crefname{result}{項目}{項目}
+\begin{document}
+\begin{lemma}\label{lem}準備。\end{lemma}
+\begin{proof}
+\begin{equation}\label{eq:first}x=y\end{equation}
+\end{proof}
+\begin{fact}\label{next}結論。\end{fact}
+\begin{equation}\label{eq:next}y=z\end{equation}
+\Cref{lem}と\eqref{eq:first}を用いる。
+\end{document}",
+            &[
+                r#"newtheorem("補題", "result", "document")"#,
+                r#"newtheorem("事実", "result", "document")"#,
+                r#"equations="result""#,
+                r#"\counter_prefix("result", "P")"#,
+                r#"\ref_name("result", "項目")"#,
+                r"\Cref:thm_lem;",
+                r"\paren_ref:eq_first;",
+            ],
+        )
+    }
+
+    #[test]
     fn js_appendix_keeps_japanese_heading_and_short_counter_declarations() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsthm,amsmath,enumitem}

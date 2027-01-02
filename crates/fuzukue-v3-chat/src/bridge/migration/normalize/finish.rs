@@ -869,6 +869,7 @@ impl Document {
         }
         let header = old.split_once("\n...\n").map_or(old, |p| p.0);
         let mut settings = self.crossrefs.settings(&self.macros);
+        settings.extend(self.statements.prefix_settings());
         settings.extend(self.layout.link_colors.iter().cloned());
         settings.extend(self.layout.bookmarks.iter().cloned());
         if !settings.is_empty() && header.len() < old.len() {

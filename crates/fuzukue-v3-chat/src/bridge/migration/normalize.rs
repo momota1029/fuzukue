@@ -1271,6 +1271,7 @@ impl Document {
                     .or_else(|| doc.set_property(cmd, t))
                     .or_else(|| doc.flags(cmd, t))
                     .or_else(|| doc.crossrefs.declaration(cmd, t))
+                    .or_else(|| doc.statements.within(cmd, t))
                 {
                     rest = after;
                     continue;
@@ -1543,18 +1544,6 @@ impl Document {
         if bib.trim().is_empty() && body.contains(r"\bibitem") {
             doc.manual = manual::Items::read(body);
         }
-        if (doc.layout.custom_head
-            || doc
-                .layout
-                .js
-                .as_ref()
-                .is_some_and(|js| js.class == jsclasses::Class::Article))
-            && body.contains(r"\begin{equation}")
-            && !numbering::by_section(preamble)
-        {
-            doc.notes
-                .insert("通しの式番号を移行時の値で固定。式の追加・削除後に再確認".into());
-        }
         doc.chapters = doc
             .layout
             .js
@@ -1608,6 +1597,20 @@ impl Document {
             doc.render(&expanded, 0)?;
         } else {
             doc.render(body, 0)?;
+        }
+        let by_statement = doc.statements.bind_counters(doc.layout.js.as_mut());
+        if !by_statement
+            && (doc.layout.custom_head
+                || doc
+                    .layout
+                    .js
+                    .as_ref()
+                    .is_some_and(|js| js.class == jsclasses::Class::Article))
+            && body.contains(r"\begin{equation}")
+            && !numbering::by_section(preamble)
+        {
+            doc.notes
+                .insert("通しの式番号を移行時の値で固定。式の追加・削除後に再確認".into());
         }
         if doc.slides {
             doc.notes
