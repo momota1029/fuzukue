@@ -2,7 +2,7 @@
 //! labels, even when the author edits or renumbers a target.
 use super::{group, jsclasses, option, strip_comments, theme};
 
-fn options<'a>(command: &str, tail: &'a str) -> Option<&'a str> {
+pub(super) fn options<'a>(command: &str, tail: &'a str) -> Option<&'a str> {
     let (keys, rest) = match command {
         "hypersetup" => return group(tail).map(|p| p.0),
         "PassOptionsToPackage" => group(tail)?,

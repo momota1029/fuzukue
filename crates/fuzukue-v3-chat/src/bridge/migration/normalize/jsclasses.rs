@@ -585,6 +585,62 @@ pub(super) fn preamble_commands(s: &str) -> impl Iterator<Item = (&str, &str)> {
     super::document_commands(s).map(|(_, name, tail)| (name, tail))
 }
 
+// jsarticle emits a DVI paper special only on request. With \mag != 1000
+// hyperref's hdvipdfm driver also leaves the paper to dvipdfmx. Preserve
+// that arrangement only for a document using the ordinary hyperref setup.
+fn implicit_hyperref_paper(s: &str) -> bool {
+    let mut loaded = false;
+    let mut enabled = true;
+    for (cmd, tail) in preamble_commands(s) {
+        match cmd {
+            "usepackage" | "RequirePackage" => {
+                let Some((names, _)) = group(skip_option(tail)) else {
+                    continue;
+                };
+                for name in names.split(',').map(str::trim) {
+                    match name {
+                        "geometry" => return false,
+                        "hyperref" => loaded = true,
+                        _ => {}
+                    }
+                }
+            }
+            "geometry" => return false,
+            "PassOptionsToClass" => {
+                if group(tail).is_some_and(|(opts, rest)| {
+                    group(rest).is_some_and(|p| p.0.trim() == "jsarticle")
+                        && key_values(opts).any(|v| {
+                            matches!(v, "papersize" | "landscape")
+                                || paper(v).is_some() && v != "a4paper"
+                        })
+                }) {
+                    return false;
+                }
+            }
+            "special" | "AtBeginDvi" if group(tail).is_some_and(|p| p.0.contains("papersize")) => {
+                return false;
+            }
+            _ => {}
+        }
+        let keys = if cmd == "documentclass" {
+            option(tail).map(|p| p.0)
+        } else {
+            super::hyperref::options(cmd, tail)
+        };
+        for setting in keys.into_iter().flat_map(key_values) {
+            let (key, value) = setting.split_once('=').unwrap_or((setting, "true"));
+            if key.trim() == "setpagesize" {
+                let value = value.trim();
+                enabled = group(value)
+                    .filter(|(_, s)| s.trim().is_empty())
+                    .map_or(value, |p| p.0.trim())
+                    .eq_ignore_ascii_case("true");
+            }
+        }
+    }
+    loaded && enabled
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CaptionStyle {
     Colon,
@@ -1539,6 +1595,19 @@ impl Japanese {
         } else {
             param(&mut args, "scale", ratio, 1.);
         }
+        // Never rely on the driver's default for landscape or a non-A4 stock.
+        if name == "jsarticle"
+            && !close(mag, 1.)
+            && !flag("papersize")
+            && !flag("platex")
+            && !landscape
+            && paper_kind == Some(("a4", 1.))
+            && super::super::engine::program(preamble)
+                .is_none_or(|engine| matches!(engine.as_str(), "uplatex" | "uptex"))
+            && implicit_hyperref_paper(s)
+        {
+            args.push("papersize=false".into());
+        }
         let pt = mag * PT;
         if !geom.is_empty() {
             let (l, r, t, b) = (
@@ -2260,6 +2329,52 @@ fn header_length_after_geometry_moves_the_body_but_preserves_its_height() {
         shifted.contains("top=25.70") && shifted.contains("bottom=24.29"),
         "{shifted}"
     );
+}
+
+#[test]
+fn magnified_jsarticle_retains_implicit_a4_with_hyperref_only() {
+    let writer = |class: &str, options: &str, setup: &str| {
+        let preamble = format!("\\documentclass[{options}]{{{class}}}\n{setup}");
+        Japanese::read(&preamble, "本文")
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    let class = "jsarticle";
+    let opts = "uplatex,dvipdfmx,11pt";
+    let hyper = r"\usepackage[dvipdfmx,hidelinks]{hyperref}";
+    let source = writer(class, opts, hyper);
+    assert!(source.contains("size=11, papersize=false"), "{source}");
+    let twelve = writer(class, "uplatex,12pt", r"\RequirePackage{hyperref}");
+    assert!(twelve.contains("papersize=false"), "{twelve}");
+    for (name, options) in [
+        ("jsbook", opts),
+        ("jsreport", opts),
+        ("ltjsarticle", "11pt"),
+        (class, "uplatex,10pt"),
+        (class, "uplatex,11pt,nomag*"),
+        (class, "uplatex,11pt,papersize"),
+        (class, "uplatex,11pt,landscape"),
+        (class, "uplatex,11pt,b5paper"),
+        (class, "platex,11pt"),
+    ] {
+        let source = writer(name, options, hyper);
+        assert!(!source.contains("papersize="), "{options}: {source}");
+    }
+    for setup in [
+        "",
+        r"% \usepackage{hyperref}",
+        r"\newcommand{\foo}{\usepackage{hyperref}}",
+        r"\usepackage{geometry,hyperref}",
+        r"\RequirePackage{geometry}\usepackage{hyperref}",
+        r"\geometry{margin=24mm}\usepackage{hyperref}",
+        r"\usepackage[setpagesize=false]{hyperref}",
+        r"\PassOptionsToPackage{setpagesize={false}}{hyperref}\usepackage{hyperref}",
+        r"\usepackage{hyperref}\hypersetup{setpagesize=false}",
+        r"\special{papersize=210mm,297mm}\usepackage{hyperref}",
+    ] {
+        let source = writer(class, opts, setup);
+        assert!(!source.contains("papersize="), "{setup}: {source}");
+    }
 }
 
 #[test]
