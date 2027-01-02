@@ -5352,6 +5352,25 @@ $x\hspace{\linewidth}+\hspace*{1em}y\hspace{351mm}=\hspace{1pt plus 2pt}z$
     }
 
     #[test]
+    fn sans_reference_above_a_relation_keeps_the_local_math_size() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath,hyperref}
+\newcommand{\stepref}[1]{\hyperref[#1]{\textsf{(\ref*{#1})}}}
+\begin{document}
+\begin{equation}\label{eq:step}
+x=y
+\end{equation}
+\[a\overset{\stepref{eq:step}}{\leq}b\qquad \eqref{eq:step}\]
+\end{document}",
+            &[
+                r#"overset(sans((\refnum("eq_step"))),<=)"#,
+                r#"\eqnum("eq_step")"#,
+            ],
+        )
+    }
+
+    #[test]
     fn custom_links_to_statements_and_equations_reuse_the_assigned_names() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
