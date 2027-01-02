@@ -727,6 +727,21 @@ amsart(hyphen_penalty=10000, emergency_stretch=2, manuscript::get())
 `explicit_hyphen_penalty=10000` と指定します。この2つの禁止指定は Yumark 式の英文にも効きます。
 改行する位置のペナルティと連続する行の評価は、TeX 式の行分割で使います。
 
+AMS 論文で段落ごとに調整する場合は、次のように対象の段落だけを字下げします。
+
+```text
+\emergency_stretch(1.5):
+    The two groups have orders given in the table above by just the integers 1234567890 and 314159.
+
+The document setting applies here.
+```
+
+通常の改行で収まらない場合に、1段落目では行あたり 1.5 em の追加の伸びを見込んで改行を選び直します。
+2段落目では文書の設定に戻ります。TeX から移すときは、
+`{\emergencystretch=1.5em ...\par}` のように段落の終わりまで波括弧で囲みます。
+`\par` の前で括弧を閉じると、TeX が改行を決める時点で元の設定に戻っているため、
+この段落指定には変換しません。
+
 TeX 式の英文では、空白を挟まない `North--South` や `North---South` も
 ダッシュの直後で改行できます。この位置には `explicit_hyphen_penalty` が効きます。
 改行しても行末にはダッシュを一つだけ印刷します。

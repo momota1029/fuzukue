@@ -875,6 +875,14 @@ impl Dimensions {
             },
         }
     }
+    // amsart's 11pt option selects 10.95pt text. Use the same em
+    // for paragraph and document settings without resizing drawings.
+    pub(super) fn ams_text(&self) -> Self {
+        let size = self.em() / PT;
+        let size = if close(size, 11.) { 10.95 } else { size };
+        Self::article(self.measure, self.depth, size)
+    }
+
     pub fn em(&self) -> f64 {
         self.units.em
     }
@@ -1983,6 +1991,9 @@ fn equation_reference_joins_a_japanese_group_across_a_soft_endline() {
     assert_eq!(join("\r\n\\eqref{x}"), Some(r"\eqref{x}"));
     assert_eq!(join("\r\n  \\cref{x}"), Some(r"\cref{x}"));
     assert_eq!(join("\n\\Cref{x}"), Some(r"\Cref{x}"));
+    assert_eq!(join("\n  \\cite[Prop.~1]{x}"), Some(r"\cite[Prop.~1]{x}"));
+    assert_eq!(join("\n\n\\cite{x}"), None);
+    assert_eq!(join("\n\\cite"), None);
     assert_eq!(
         join("\n{\\color[RGB]{1,2,3}次}"),
         Some(r"{\color[RGB]{1,2,3}次}")
@@ -2049,8 +2060,9 @@ impl Japanese {
                 .and_then(|s| super::command(s.trim_start()))
                 .is_some_and(|(cmd, args)| cmd == "color"
                     && group(skip_option(args)).is_some_and(|(_, s)| s.trim_start().starts_with(japanese)))
-            || super::command(rest).is_some_and(|(name, _)| {
+            || super::command(rest).is_some_and(|(name, args)| {
                 style(name)
+                    || super::citations::read(name, args).is_some()
                     || matches!(
                         name,
                         "nolinkurl" | "url" | "href" | "hyperref" | "pageref" | "ref" | "eqref" | "cref" | "Cref"

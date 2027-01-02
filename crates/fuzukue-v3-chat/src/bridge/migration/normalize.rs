@@ -1749,11 +1749,18 @@ impl Document {
         [r, g, b]: [u8; 3],
         contents: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
+        self.scoped_block(format!(r"\textcolor({r},{g},{b})"), contents)
+    }
+    fn scoped_block(
+        &mut self,
+        command: String,
+        contents: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
         // The theorem and proof readers can fold the surrounding
         // paragraphs into one line. Keep the block boundaries in the
         // markers too, so neither edge becomes part of an inline span.
         self.paragraph();
-        self.emit(format!("\n\n\\textcolor({r},{g},{b}){{\n\n"));
+        self.emit(format!("\n\n{command}{{\n\n"));
         // Numbered equations must also start a paragraph before the
         // marker has been expanded, when the label is collected.
         self.paragraph();
@@ -2684,7 +2691,8 @@ impl Document {
                         }
                         part = part.trim_start();
                     }
-                    let end_paragraph = part.trim_end().ends_with(r"\par");
+                    let stretch = self.local_stretch(inside, &input[..input.len() - s.len()]);
+                    let end_paragraph = stretch.is_some() || part.trim_end().ends_with(r"\par");
                     let content = part.trim_end().trim_end_matches(r"\par").trim();
                     // A table can be the entire argument of a size and
                     // colour group. Do not let the group turn into an
@@ -3023,9 +3031,12 @@ impl Document {
                     } else {
                         content
                     };
-                    // Only a recognized cover layout supplies a title here.
-                    // A display in a title line leaves an empty command before $$.
-                    if custom_title {
+                    if let Some((extra, body)) = stretch {
+                        let setting = format!(r"\emergency_stretch({extra})");
+                        self.scoped_block(setting, |doc| doc.render(body, depth + 1))?;
+                    } else if custom_title {
+                        // Only a recognized cover layout supplies a title here.
+                        // A display in a title line leaves an empty command before $$.
                         self.title = true;
                         self.paragraph();
                         self.emit(r"\headline: ");

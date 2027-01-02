@@ -1035,7 +1035,16 @@ impl Document {
             return Ok(Some(after));
         }
         let body = self.heading_body(body);
-        let cut = statement_end(body, &self.statements);
+        // The heading reader folds its contents into one inline run.
+        // Keep every paragraph of a leading stretch group in the body,
+        // including the first one that shares the theorem heading.
+        let cut = if body.starts_with('{')
+            && group(body).is_some_and(|(inner, _)| self.local_stretch(inner, "").is_some())
+        {
+            0
+        } else {
+            statement_end(body, &self.statements)
+        };
         self.render(&body[..cut], depth + 1)?;
         self.text.push_str(r"\end{theorem}");
         self.paragraph();

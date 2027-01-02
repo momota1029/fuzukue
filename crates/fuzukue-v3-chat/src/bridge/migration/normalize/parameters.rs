@@ -38,6 +38,42 @@ pub(super) fn break_settings(s: &str, ams: bool, fields: &mut Vec<String>) {
     }
 }
 
+impl super::Document {
+    // TeX uses the stretch in force when it ends a paragraph. A brace
+    // before \par restores the outer value. Only wrap complete paragraphs,
+    // and leave an assignment in the middle of prose to the normal scanner.
+    pub(super) fn local_stretch<'a>(
+        &self,
+        inside: &'a str,
+        before: &str,
+    ) -> Option<(String, &'a str)> {
+        let s = inside.trim_start();
+        let (cmd @ ("emergencystretch" | "setlength"), args) = super::command(s)? else {
+            return None;
+        };
+        if self.layout.ams.is_none()
+            || self.macros.contains_key(cmd)
+            || !super::after_paragraph(inside)
+            || (!before.trim().is_empty()
+                && !super::after_paragraph(before)
+                && !before.trim_end().ends_with(r"\]")
+                && !self.before_text())
+        {
+            return None;
+        }
+        let (tail, _) = line_setting(cmd, args)?;
+        let declaration = &s[..s.len() - tail.len()];
+        let units = self.layout.dimensions()?.ams_text();
+        let value = units.emergency_stretch(declaration)?;
+        let text = tail.trim();
+        let body = text.strip_suffix(r"\par").unwrap_or(text).trim_end();
+        if body.is_empty() || body.ends_with('\\') {
+            return None;
+        }
+        Some((jsclasses::decimal(value), body))
+    }
+}
+
 // Table declarations may occur between \begin{center} and \begin{tabular}.
 // Consume only validated assignments, with the same migration notes as in
 // ordinary paragraphs. The caller commits the notes when its probe succeeds.

@@ -324,17 +324,15 @@ fn ams_writer(preamble: &str, body: &str) -> Option<(String, Dimensions, bool)> 
         (360. * pt, if a4 { 632. * pt } else { 584. * pt })
     };
     let size = size.parse().ok()?;
-    // The 11pt class selects a 10.95pt text font. The native drawing
-    // coordinates still use the 11bp design grid at this class size.
-    let text = Dimensions::article(width, height, if size == 11. { 10.95 } else { size });
-    ams::settings(&clean, body, size, &text, &mut fields);
+    let grid = Dimensions::article(width, height, size);
+    ams::settings(&clean, body, size, &grid.ams_text(), &mut fields);
     if let Some(setting) = ams::optical(&clean, preamble, options, japanese) {
         fields.push(setting.to_owned());
     }
     fields.push("manuscript::get()".to_owned());
     Some((
         format!("amsart({})", fields.join(", ")),
-        Dimensions::article(width, height, size),
+        grid,
         japanese.is_some(),
     ))
 }

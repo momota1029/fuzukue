@@ -5659,6 +5659,71 @@ Body.
     }
 
     #[test]
+    fn ams_local_emergency_stretch_ends_with_its_group() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\emergencystretch=2em
+\begin{document}
+Before.\par
+{\setlength{\emergencystretch}{15pt}First paragraph.\par
+Second paragraph.\par}
+After.\par
+{\emergencystretch=0em Tight.
+
+}
+Default again.
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let eleven = normalize::Document::parse(
+            r"\documentclass[11pt]{amsart}
+\begin{document}
+{\emergencystretch=10.95pt One em.\par}
+\end{document}",
+            false,
+        )?;
+        assert!(eleven
+            .markers
+            .iter()
+            .any(|s| s.trim() == r"\emergency_stretch(1){"));
+        let settings: Vec<_> = doc
+            .markers
+            .iter()
+            .filter(|s| s.contains(r"\emergency_stretch("))
+            .map(|s| s.trim())
+            .collect();
+        assert_eq!(
+            settings,
+            [r"\emergency_stretch(1.5){", r"\emergency_stretch(0){"]
+        );
+        verify_layout_fixture(
+            input,
+            &[
+                "amsart(emergency_stretch=2, ",
+                "\\emergency_stretch(1.5):\n    First paragraph.\n\n    Second paragraph.",
+                "\n\nAfter.",
+                "\\emergency_stretch(0):\n    Tight.",
+                "\n\nDefault again.",
+            ],
+        )?;
+        for group in [
+            r"{\emergencystretch=1em No local end.}\par",
+            r"Earlier text {\emergencystretch=1em Continuation.\par}",
+            r"{\emergencystretch=1em\par}",
+            r"{\setlength{\hbadness}{100}Unrelated.\par}",
+        ] {
+            let input =
+                format!("\\documentclass{{amsart}}\\begin{{document}}{group}\\end{{document}}");
+            let doc = normalize::Document::parse(&input, false)?;
+            assert!(
+                !doc.markers
+                    .iter()
+                    .any(|s| s.contains(r"\emergency_stretch(")),
+                "{group}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ams_display_paragraphs_keep_explicit_and_grouped_breaks() -> Result<()> {
         let input = r"\documentclass{amsart}
 \newtheorem{cor}{Corollary}
@@ -5678,6 +5743,10 @@ $x$ and $y$.
 {\emergencystretch=1.5em This follows.\par}
 \begin{align} a &= b. \end{align}
 \end{cor}
+\begin{cor}
+{\emergencystretch=.5em Part one.\par Part two.\par}
+Outside the group.
+\end{cor}
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         assert_eq!(
@@ -5693,8 +5762,9 @@ $x$ and $y$.
             input,
             &[
                 "Continued.\n\n\\new_paragraph()",
-                "Last line.\n\n\\new_paragraph()",
-                "This follows.\n\n    \\new_paragraph()",
+                "\\emergency_stretch(1.5):\n    Last line.\n\n\\new_paragraph()",
+                "    \\emergency_stretch(1.5):\n        This follows.\n\n    \\new_paragraph()",
+                "    \\emergency_stretch(0.5):\n        Part one.\n\n        Part two.\n\n    Outside the group.",
             ],
         )
     }
