@@ -26,7 +26,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dw
 [dependencies]
 fuzukue-v3 = { path = "../fuzukue-v3" }
 # Match the Yulang syntax used by the bundled preview tools.
-yu-syntax = { git = "https://github.com/momota1029/yuami", rev = "bc3b3b7c867b10cb32ce65decef535d5671757fb" }
+yu-syntax = { git = "https://github.com/momota1029/yuami", rev = "e6cef4f8d93d17c0fdbdc5aa828a1ebce71ea999" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 kurbo = "0.13.1"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }

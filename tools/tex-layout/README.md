@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/bc3b3b7c867b10cb32ce65decef535d5671757fb) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/e6cef4f8d93d17c0fdbdc5aa828a1ebce71ea999) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -32,7 +32,7 @@ Windows の `scripts/fuzukue-v3.ps1` では展開先を `-Yulang` に指定す�
 
 配布版の `ams_symbols.py --subscripts --math` は、配布用フォルダの `LiberationSans-Regular.ttf` から下付き文字を、TeX Live の `amsfonts/cm` からサイズ別の Computer Modern 数式字形を取り込む。下付き文字には同じフォルダの `Liberation-LICENSE.txt` も必要となる。補助書体 `FuzukueSymbols-Regular.otf` と、両書体のライセンスを収録した `FuzukueSymbols-OFL.txt` は一緒に配布する。
 
-`article(japanese="ptex")` で Computer Modern を使うとき、プレビューと直接出力の PDF は数式の大きさに応じて 5・6・7・8・9・10・12 pt の字形を選ぶ。12 pt の記号用書体は TeX と同じく cmsy10 を拡大する。補助書体の内部番号は原稿や PDF の選択テキストに書き込まない。旧版の補助書体や未収録の字形では、従来の数式書体を使う。
+AMS 論文、標準の `article`（`japanese="ptex"` を含む）、jsclasses で Computer Modern を使うとき、プレビューと直接出力の PDF は数式の大きさに応じて 5・6・7・8・9・10・12 pt の字形を選ぶ。12 pt の記号用書体は TeX と同じく cmsy10 を拡大する。jsclasses で紙面を一括拡大するときは、拡大前の大きさで字形を選ぶ。`nomag` では実際の大きさを使う。補助書体の内部番号は原稿や PDF の選択テキストに書き込まない。旧版の補助書体や未収録の字形では、従来の数式書体を使う。
 
 `\texttt` と行内の `\verb` は `\code("...")` に変換する。
 配布版には等幅の Latin Modern Mono の 8・9・10・12 ポイント用の書体も含める。
