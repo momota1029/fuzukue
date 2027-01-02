@@ -1812,6 +1812,9 @@ impl Japanese {
         );
         if custom {
             args.push("custom=true".into());
+            // Custom headings turn off TeX display placement by default.
+            // The source still reserves space for a nearby equation number.
+            args.push(r#"display_breaks="tex""#.into());
             param(&mut args, "title_scale", title / zw, 1.44);
             param(&mut args, "rule_before", before / pt, 0.);
             param(&mut args, "rule_only", rule_only / pt, 0.);
@@ -2035,7 +2038,9 @@ fn paired_display_glue_preserves_stretch_and_shrink() {
     };
     let out = writer(body);
     assert!(
-        out.contains("display_spacing=(7, 2, 1)") && !out.contains("display_above="),
+        out.contains("display_spacing=(7, 2, 1)")
+            && !out.contains("display_above=")
+            && !out.contains("display_breaks="),
         "{out}"
     );
     for unsupported in [

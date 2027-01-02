@@ -4099,6 +4099,8 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
                 "size=11",
                 "sheetscale=1.095",
                 "margin=21.9",
+                "custom=true",
+                r#"display_breaks="tex""#,
                 r#"equations="document""#,
                 "$$:eq_a1",
             ],
