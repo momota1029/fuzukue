@@ -430,6 +430,29 @@ fn fixed_mid_keeps_the_relation_class_and_the_rest_of_the_formula() {
     assert_eq!(fixed_fence("mathrel", r"{\Big(}", false), None);
 }
 
+#[test]
+fn sized_operator_macros_keep_the_gap_only_after_a_single_operator() -> Result<()> {
+    let doc = Document::parse(
+        r"\documentclass{amsart}
+\newcommand{\dist}{\operatorname{dist}}
+\newcommand{\best}{\operatorname*{best}}
+\newcommand{\other}{\operatorname{dist}x}
+\begin{document}
+$\dist\big(x\big)$ and $\best_i\Big[y\Big]$.
+$\dist\bigl(z\bigr)$ and $\other\big(w\big)$.
+\end{document}",
+        false,
+    )?;
+    assert!(
+        doc.text.contains(r"\dist\,\mathopen{\big(}"),
+        "{}",
+        doc.text
+    );
+    assert!(doc.text.contains(r"\,\mathopen{\Big[}"), "{}", doc.text);
+    assert_eq!(doc.text.matches(r"\,\mathopen{").count(), 2, "{}", doc.text);
+    Ok(())
+}
+
 fn after_highlight_array(tail: &str) -> Option<&str> {
     let ("array", next) = group(tail)? else {
         return None;
@@ -1080,6 +1103,22 @@ impl Document {
         self.atom(" |)");
         Ok(())
     }
+    // A name defined as a single operator still takes an Op–Ord gap.
+    // Keep the editable macro call and inspect only its active binding.
+    fn operator_suffix(&self, cmd: &str) -> Option<&str> {
+        if let Some((suffix, _)) = self.operators.get(cmd) {
+            return Some(suffix);
+        }
+        let (0, body) = self.macros.get(cmd)? else {
+            return None;
+        };
+        let ("operatorname", tail) = command(body.trim())? else {
+            return None;
+        };
+        let tail = tail.trim_start();
+        let (_, rest) = group(tail.strip_prefix('*').unwrap_or(tail))?;
+        rest.is_empty().then_some("")
+    }
     fn formula_body(&mut self, s: &str, depth: usize, context: MathContext) -> Result<()> {
         let argument = matches!(context, MathContext::Argument | MathContext::MatrixCell);
         ensure!(depth < 48, "数式の入れ子が深すぎます");
@@ -1426,7 +1465,7 @@ impl Document {
             // An explicitly sized delimiter is an independent atom. Its
             // partner may be on a different line of a multline or matrix.
             if sized {
-                let declared = self.operators.get(cmd).map(|(suffix, _)| suffix.as_str());
+                let declared = self.operator_suffix(cmd);
                 if let Some(at) = sized_operand(cmd, t, declared) {
                     operands.insert(at);
                 }
