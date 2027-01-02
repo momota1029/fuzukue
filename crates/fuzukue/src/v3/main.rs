@@ -299,6 +299,8 @@ struct Review {
 struct Desk {
     workspace: gpui_kit::WeakEntity<Workspace>,
     foreground: bool,
+    method_open: bool,
+    method: view::Method,
     servers: file_dialog::Servers,
     live: live_tabs::LiveTabs,
     tabs: tabs::Tabs,
@@ -557,6 +559,8 @@ impl Desk {
         Self {
             workspace,
             foreground,
+            method_open: false,
+            method: Default::default(),
             servers,
             live: Default::default(),
             tabs: Default::default(),

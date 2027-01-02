@@ -71,6 +71,7 @@ fn activity(
             if w.has_marked_text(cx) || s.paper.read(cx).composing() {
                 return;
             }
+            s.method_open = false;
             s.office.close();
             f(s, w, cx)
         }))
@@ -93,7 +94,11 @@ impl Desk {
     pub(crate) fn desk_width(&self, w: &Window) -> f32 {
         f32::from(w.viewport_size().width) - if self.vertical_bar(w) { 46. } else { 0. }
     }
-    pub(super) fn visible_apps(&self) -> Vec<usize> {
+    // Method follows the configured applications without taking a tab slot.
+    pub(super) fn activity_count(&self) -> usize {
+        self.visible_apps().len() + usize::from(self.method_available())
+    }
+    fn visible_apps(&self) -> Vec<usize> {
         let prefs = &self.layout.activity;
         prefs
             .sorted(&self.apps)
@@ -130,6 +135,11 @@ impl Desk {
             .map(|(_, id, key, title)| (id, key, title))
     }
     pub(super) fn activity_shortcut(&mut self, n: usize, w: &mut Window, cx: &mut Cx) {
+        if self.method_available() && n == self.activity_count() {
+            self.show_method(w, cx);
+            return;
+        }
+        self.method_open = false;
         self.apps_open = false;
         self.office.close();
         if n == 0 {
@@ -157,7 +167,7 @@ impl Desk {
                 d.flex_col().h_full().w(px(46.)).border_r_1().py_2()
             })
             .when(!vertical, |d| d.w_full().h(px(40.)).border_t_1().px_2());
-        let selected = !self.settings && !self.apps_open;
+        let selected = !self.method_open && !self.settings && !self.apps_open;
         let global = self.office.in_rail() || self.tab_app().is_empty();
         let thread = self
             .threads
@@ -199,7 +209,8 @@ impl Desk {
                 d.flex_col().min_h_0().overflow_y_scroll().w_full()
             })
             .when(!vertical, |d| d.min_w_0().overflow_x_scroll().h_full());
-        for (n, i) in self.visible_apps().into_iter().enumerate() {
+        let visible = self.visible_apps();
+        for (n, &i) in visible.iter().enumerate() {
             let app = &self.apps[i];
             let last = self.tabs.last(&app.key).map_or("", |(_, file)| {
                 if is_dialogue(file) {
@@ -224,6 +235,17 @@ impl Desk {
                 },
             ));
         }
+        if self.method_available() {
+            items = items.child(activity(
+                "open-method",
+                hint(tr!("rail-method"), "", visible.len() + 1),
+                icon!("v3-code"),
+                self.method_open,
+                vertical,
+                cx,
+                Self::show_method,
+            ));
+        }
         bar.child(items)
             .child(activity(
                 "apps",
@@ -238,7 +260,7 @@ impl Desk {
                 "activity-settings",
                 tr!("v3-common-settings").into(),
                 icon!("settings"),
-                self.settings,
+                self.settings && !self.method_open,
                 vertical,
                 cx,
                 |s, w, cx| {
@@ -392,6 +414,21 @@ impl Desk {
                 };
                 let desk = desk.read(cx);
                 menu = menu.label(tr!("rail-open-as").to_owned());
+                if desk.method_available() {
+                    let owner = owner.clone();
+                    let current = file.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("Method")
+                            .icon(icon!("v3-code"))
+                            .on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |s, cx| {
+                                    if s.file == current {
+                                        s.show_method(w, cx)
+                                    }
+                                });
+                            }),
+                    );
+                }
                 for (i, app) in desk.apps.iter().take(STARTERS.len()).enumerate() {
                     if desk.active == i || is_draft(&file) {
                         continue;
