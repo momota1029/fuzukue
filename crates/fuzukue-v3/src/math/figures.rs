@@ -685,7 +685,7 @@ pub fn figures(s: &str) -> Vec<Figure> {
     let mut slide = 0;
     let mut end = 0;
     let mut at = 0;
-    let mut code = false;
+    let mut code = crate::layout::CodeFence::default();
     let mut comment = false;
     for line in s.split_inclusive('\n') {
         let l = line.trim_start();
@@ -694,11 +694,7 @@ pub fn figures(s: &str) -> Vec<Figure> {
         if start < end {
             continue;
         }
-        if l.starts_with("'''") || l.starts_with("\u{60}\u{60}\u{60}") {
-            code = !code;
-            continue;
-        }
-        if code {
+        if !comment && code.skip(l) {
             continue;
         }
         if l.starts_with("/*") {
@@ -710,7 +706,11 @@ pub fn figures(s: &str) -> Vec<Figure> {
             }
             continue;
         }
-        if l.starts_with("\\slide[") || l.starts_with("\\slide(") {
+        if l.starts_with("\\slide[")
+            || l.starts_with("\\slide(")
+            || l.starts_with("\\frame[")
+            || l.starts_with("\\frame(")
+        {
             slide += 1;
             continue;
         }

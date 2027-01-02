@@ -12,17 +12,18 @@ struct Step {
 fn steps(body: &str) -> Vec<Step> {
     let mut steps = Vec::<Step>::new();
     let mut offset = 0;
-    let mut fenced = false;
+    let mut fence = fuzukue_v3::layout::CodeFence::default();
     for line in body.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            fenced = !fenced;
+        let trimmed = line.trim_start_matches('\u{feff}').trim();
+        if fence.skip(trimmed) {
+            offset += line.len();
+            continue;
         }
         let marker = ["// step:", "# step:", "-- step:", "// Step ", "# Step "]
             .iter()
             .find_map(|prefix| trimmed.strip_prefix(prefix))
             .and_then(|s| s.split_whitespace().next());
-        if let Some(id) = marker.filter(|_| !fenced) {
+        if let Some(id) = marker {
             if let Some(last) = steps.last_mut() {
                 last.span.end = offset;
             }
@@ -34,6 +35,17 @@ fn steps(body: &str) -> Vec<Step> {
         offset += line.len();
     }
     steps
+}
+
+// A caret immediately after the last character belongs to the last step.
+// At interior boundaries the following marker owns the caret.
+fn step_at(items: &[Step], at: usize) -> Option<&Step> {
+    let step = items.get(
+        items
+            .partition_point(|s| s.span.start <= at)
+            .checked_sub(1)?,
+    )?;
+    (at <= step.span.end).then_some(step)
 }
 
 fn unique<'a>(items: &'a [Step], id: &str) -> Result<&'a Step, &'static str> {
@@ -159,9 +171,7 @@ impl Desk {
         };
         let at = self.source.read(cx).selected_range().start;
         let proof = steps(&text(&self.source, cx));
-        let matched = proof
-            .iter()
-            .find(|step| step.span.contains(&at))
+        let matched = step_at(&proof, at)
             .ok_or(tr!("method-missing"))
             .and_then(|step| unique(&proof, &step.id))
             .and_then(|step| unique(&code.steps, &step.id));
@@ -216,7 +226,7 @@ impl Desk {
             return;
         };
         let at = code.input.read(cx).selected_range().start;
-        let Some(step) = code.steps.iter().find(|s| s.span.contains(&at)) else {
+        let Some(step) = step_at(&code.steps, at) else {
             self.method.notice = Some(tr!("method-missing"));
             return;
         };
@@ -228,6 +238,7 @@ impl Desk {
         let source = text(&self.source, cx);
         let at = self.source.read(cx).selected_range().start;
         let index = steps(&source);
+        let current = step_at(&index, at).map(|s| s.span.start);
         let mut list = v_flex()
             .id("method-steps")
             .w(px(164.))
@@ -244,7 +255,7 @@ impl Desk {
             list = list.child(btn(
                 &format!("method-step-{n}"),
                 id.clone(),
-                step.span.contains(&at),
+                current == Some(step.span.start),
                 cx,
                 move |s, w, cx| s.select_step(&id, false, w, cx),
             ));
@@ -373,6 +384,18 @@ mod tests {
         let items = steps("// step: same\n// step: same\n```\n// step: hidden\n```\n");
         assert!(unique(&items, "same").is_err());
         assert!(unique(&items, "hidden").is_err());
+    }
+    #[test]
+    fn examples_do_not_claim_steps_and_caret_can_end_the_file() {
+        let s = "\u{feff}// step: A\r\n~~~~yu\n~~~\n// step: B\n~~~~\n// step: B\n終";
+        let items = steps(s);
+        assert_eq!(items.len(), 2);
+        let b = unique(&items, "B").unwrap();
+        assert_eq!(step_at(&items, b.span.start - 1).unwrap().id, "A");
+        assert_eq!(step_at(&items, b.span.start).unwrap().id, "B");
+        assert_eq!(step_at(&items, s.len()).unwrap().id, "B");
+        assert!(step_at(&items, s.len() + 1).is_none());
+        assert!(step_at(&steps("本文\n// step: C"), 0).is_none());
     }
     #[test]
     fn snapshot_rejects_binary_and_oversized_input() {

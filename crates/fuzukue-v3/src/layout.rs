@@ -24,6 +24,30 @@ static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 /// Virtual canvas input. Never create a sibling file with this name.
 pub const REFERENCE_INPUT: &str = ".yumark-reference";
 
+/// Keep source examples out of manuscript navigation and figure expansion.
+#[derive(Default)]
+pub struct CodeFence(Option<(char, usize)>);
+
+impl CodeFence {
+    pub fn skip(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if let Some((marker, length)) = self.0 {
+            if line.len() >= length && line.trim_matches(marker).is_empty() {
+                self.0 = None;
+            }
+            return true;
+        }
+        if let Some(marker @ ('\u{60}' | '\'' | '~')) = line.chars().next() {
+            let length = line.len() - line.trim_start_matches(marker).len();
+            if length >= 3 && !line[length..].contains(&line[..length]) {
+                self.0 = Some((marker, length));
+                return true;
+            }
+        }
+        false
+    }
+}
+
 struct Exported {
     bytes: Vec<u8>,
     figures: Option<Vec<String>>,
