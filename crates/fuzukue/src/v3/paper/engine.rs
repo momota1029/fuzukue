@@ -113,6 +113,34 @@ impl Slides {
 }
 
 impl Page {
+    /// Logical slides and their reveal steps, from the validated layout.
+    pub(crate) fn slide_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        self.slides.0.iter().map(|s| s.first..s.end).collect()
+    }
+
+    /// A projection receives no source text, private history or editor commands.
+    pub(crate) fn slide_links(&self) -> Vec<([f32; 4], usize)> {
+        self.features
+            .links
+            .iter()
+            .map(|l| {
+                let s = l.origin;
+                (
+                    [
+                        s.left / self.width_pt,
+                        s.top / self.height_pt,
+                        s.right / self.width_pt,
+                        s.bottom / self.height_pt,
+                    ],
+                    l.target.page,
+                )
+            })
+            .collect()
+    }
+    pub(crate) fn into_projection(self) -> (u64, Arc<gpui_kit::RenderImage>) {
+        (self.features.revision, self.raster.image)
+    }
+
     pub(super) fn insertion(&self) -> Option<usize> {
         self.at_step(self.index)
     }
@@ -534,6 +562,7 @@ mod tests {
                 frame.frame,
                 &HashMap::new(),
             ))?;
+            assert_eq!(page.slide_ranges(), [0..2, 2..3]);
             assert_eq!(page.insertion(), Some(at), "step {index}");
             assert_eq!(page.after_slide(), Some(after), "step {index}");
         }

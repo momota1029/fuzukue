@@ -22,6 +22,7 @@ mod github;
 mod insert;
 mod layout;
 mod page;
+mod presentation;
 use crate::{appearance::rgb, rows::Rows};
 pub(crate) use comments::Comments;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -2456,6 +2457,15 @@ impl Desk {
                 })
                 .when(insert && slides, |bar| bar.child(self.insert_button(cx)))
                 .when(self.tex.paired, |d| d.child(self.tex.button(cx)))
+                .when(slides, |d| {
+                    d.child(btn(
+                        "slide-viewer",
+                        tr!("v3-show-open"),
+                        true,
+                        cx,
+                        Self::open_presentation,
+                    ))
+                })
                 .child(symbol(
                     "save-manuscript",
                     tr!("v3-save-as"),

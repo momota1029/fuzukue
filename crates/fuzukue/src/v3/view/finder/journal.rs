@@ -320,6 +320,20 @@ impl Desk {
             .take(128)
             .collect()
     }
+    pub(crate) fn presenter_text(&self, cx: &Cx) -> std::collections::HashMap<usize, Vec<String>> {
+        let mut notes = self.private_captions(cx);
+        for e in &self.navigator.journal.entries {
+            if e.category == Category::Speaker && e.at.file == self.file && self.nav_live(cx) {
+                if let [k] = self.navigator.index.resolve(&e.at).as_slice() {
+                    notes
+                        .entry(self.navigator.index.rows[*k].site.page)
+                        .or_default()
+                        .push(e.memo.clone());
+                }
+            }
+        }
+        notes
+    }
     pub(crate) fn reading_pending(&self, cx: &Cx) -> bool {
         self.navigator
             .journal

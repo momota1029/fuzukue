@@ -885,6 +885,19 @@ impl Desk {
         }
         cx.notify();
     }
+    pub(crate) fn private_captions(
+        &self,
+        cx: &Cx,
+    ) -> std::collections::HashMap<usize, Vec<String>> {
+        let mut notes = std::collections::HashMap::<usize, Vec<String>>::new();
+        let rev = stamp(text(&self.source, cx));
+        for n in &self.comments.entries {
+            if n.edition == rev && !n.resolved && n.scope != "document" {
+                notes.entry(n.page).or_default().push(n.body.clone());
+            }
+        }
+        notes
+    }
     pub(super) fn outline_comments(&self, body: &str, key: &str, revision: &str) -> Vec<String> {
         self.comments
             .entries
