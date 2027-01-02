@@ -7,9 +7,11 @@ pub(super) const DRAWING: &str = "use std::mark::drawing::*";
 const PRINT: &str = "use std::mark::print::*";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Item {
+pub(super) enum Item {
     Slide,
     Text,
+    Formula,
+    Table,
     Image,
     Rect,
     Circle,
@@ -83,6 +85,15 @@ fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, Strin
             return (at, next);
         }
         Item::Text => tr!("v3-text-box").into(),
+        Item::Formula => "$ x = a + b $".to_owned(),
+        Item::Table => {
+            (start, out) = import_prefix(source, at, nl, PRINT);
+            format!(
+                r"\size(16)[\inline_box(width=75.0)[{}]\inline_box(width=75.0)[{}]]",
+                tr!("deck-item"),
+                tr!("deck-column-value")
+            )
+        }
         Item::Rect | Item::Circle | Item::Line => {
             (start, out) = import_prefix(source, at, nl, DRAWING);
             shape(item)
@@ -184,21 +195,6 @@ impl Desk {
         self.invalidate();
     }
 
-    pub(super) fn insert_button(&self, cx: &Cx) -> AnyElement {
-        btn(
-            "insert",
-            tr!("v3-insert"),
-            self.insert_open,
-            cx,
-            |s, w, cx| {
-                if !w.has_marked_text(cx) && s.can_insert(cx) {
-                    s.insert_open = !s.insert_open;
-                    s.composition_open = false;
-                }
-            },
-        )
-    }
-
     pub(super) fn insert_bar(&self, cx: &Cx) -> impl IntoElement {
         let slides = self.paper.read(cx).slides();
         let mut row = bar()
@@ -235,7 +231,7 @@ impl Desk {
         }
         row
     }
-    fn insert(&mut self, item: Item, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn insert(&mut self, item: Item, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || !self.can_insert(cx) {
             return;
         }
@@ -255,6 +251,31 @@ impl Desk {
             self.insert_open = false;
             match item {
                 Item::Image => self.choose_image(ImageTarget::Body(body), source, w, cx),
+                Item::Text => self.apply_figure(
+                    body.edit(
+                        &source,
+                        &format!(
+                            r#"\drawing(18000, 4200, {{ text_at(pt(9000, 2100), "{}") }})"#,
+                            tr!("deck-text-box")
+                        ),
+                        DRAWING,
+                    ),
+                    w,
+                    cx,
+                ),
+                Item::Table => self.apply_figure(
+                    body.edit(
+                        &source,
+                        &format!(
+                            r"\inline_box(width=90.0)[{}]\inline_box(width=90.0)[{}]",
+                            tr!("deck-item"),
+                            tr!("deck-column-value")
+                        ),
+                        PRINT,
+                    ),
+                    w,
+                    cx,
+                ),
                 Item::Rect | Item::Circle | Item::Line => {
                     self.apply_figure(body.edit(&source, &shape(item), DRAWING), w, cx)
                 }

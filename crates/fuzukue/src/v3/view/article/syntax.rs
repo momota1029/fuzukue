@@ -4,7 +4,7 @@ use crate::markdown_editor::{Markdown, Style, Symbol};
 use std::{ops::Range, sync::Arc};
 use yu_syntax::{SyntaxEnvironment, SyntaxKind as K, SyntaxNode};
 
-fn parse(source: &str) -> SyntaxNode {
+pub(in crate::view) fn parse(source: &str) -> SyntaxNode {
     let source: Arc<str> = source.into();
     let header = yu_syntax::scan_header(source.clone());
     yu_syntax::parse_file(

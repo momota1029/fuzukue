@@ -112,6 +112,45 @@ impl Desk {
     }
 }
 
+// Scale the editable coordinates, not a bitmap. Preserve unfamiliar drawings
+// and graphs verbatim. A generated rectangle, oval or line fits the new panel.
+pub(crate) fn fit_shape(raw: &str, width: i32, height: i32, em: f32, nl: &str) -> Option<String> {
+    let mut scene = Drawing::parse(raw)?;
+    if scene
+        .objects
+        .iter()
+        .any(|o| matches!(o.tool, Tool::Graph | Tool::Text))
+        || em <= 0.0
+    {
+        return None;
+    }
+    let (w, h) = (
+        ((width - 2) as f32 * 1000. / em) as i32,
+        ((height - 4) as f32 * 1000. / em) as i32,
+    );
+    if w < 400 || h < 400 {
+        return None;
+    }
+    let Pt(old_w, old_h) = scene.size;
+    for o in &mut scene.objects {
+        let pad = (o.style.width / 2 + 8).max(50);
+        if w <= 2 * pad || h <= 2 * pad {
+            return None;
+        }
+        for p in &mut o.points {
+            p.0 = (p.0 as f32 * w as f32 / old_w as f32)
+                .round()
+                .clamp(pad as f32, (w - pad) as f32) as i32;
+            p.1 = (p.1 as f32 * h as f32 / old_h as f32)
+                .round()
+                .clamp(pad as f32, (h - pad) as f32) as i32;
+        }
+    }
+    scene.size = Pt(w, h);
+    let code = scene.code(nl);
+    Drawing::parse(&code).map(|_| code)
+}
+
 struct Board {
     owner: WeakEntity<Desk>,
     file: String,

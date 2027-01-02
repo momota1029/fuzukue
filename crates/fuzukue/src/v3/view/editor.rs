@@ -27,6 +27,8 @@ pub(crate) enum AutoArchive {
 #[serde(default)]
 pub(crate) struct EditorOptions {
     pub preview_on_save: bool,
+    pub click_sync: bool,
+    pub italic_variables: bool,
     pub tex: Follow,
     pub auto_archive: AutoArchive,
 }
@@ -35,6 +37,8 @@ impl Default for EditorOptions {
     fn default() -> Self {
         Self {
             preview_on_save: true,
+            click_sync: true,
+            italic_variables: true,
             tex: Follow::Update,
             auto_archive: AutoArchive::Immediate,
         }
@@ -64,10 +68,32 @@ pub(crate) struct SourceJump {
     retried: bool,
     heading: bool,
     handoff: bool,
+    pub(super) before_click: Option<(usize, usize, bool)>,
 }
 
 impl Desk {
-    fn change_editor_options(&mut self, change: impl FnOnce(&mut EditorOptions)) {
+    pub(crate) fn pulse_source(&mut self, cx: &mut Cx) {
+        if self.panes != Panes::Both || !self.editor_options.click_sync {
+            return;
+        }
+        let now = Instant::now();
+        self.source_pulse = Some((now, self.source.read(cx).cursor()));
+        cx.spawn(async move |desk, cx| {
+            for delay in [35, 80, 1100] {
+                smol::Timer::after(Duration::from_millis(delay)).await;
+                let _ = desk.update(cx, |s, cx| {
+                    if s.source_pulse.is_some_and(|(t, _)| t == now) {
+                        if delay > 1000 {
+                            s.source_pulse = None;
+                        }
+                        cx.notify()
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+    pub(super) fn change_editor_options(&mut self, change: impl FnOnce(&mut EditorOptions)) {
         let mut options = self.editor_options;
         change(&mut options);
         if let Err(e) = options.save(&self.config.profile) {
@@ -218,6 +244,7 @@ impl Desk {
             retried: false,
             heading: false,
             handoff: false,
+            before_click: None,
         });
         self.next_sync = Instant::now();
         cx.notify();
@@ -240,6 +267,7 @@ impl Desk {
             explicit: true,
             heading: true,
             handoff: false,
+            before_click: None,
             retried: false,
         });
         self.next_sync = Instant::now();
@@ -297,10 +325,19 @@ impl Desk {
                 {
                     return;
                 }
+                if job.before_click.is_some()
+                    && (s.source.read(cx).cursor() != job.offset
+                        || !s.source.read(cx).selected_range().is_empty()
+                        || s.paper.read(cx).composing())
+                {
+                    return;
+                }
                 if let Ok(Some(site)) = location {
                     if site.valid(s.pages)
                         && s.paper.update(cx, |p, cx| {
-                            if job.handoff {
+                            if let Some(old) = job.before_click {
+                                p.reveal_click(site, old, w, cx)
+                            } else if job.handoff {
                                 // The parent tab is already the return point.
                                 // Do not push a fictitious first page here.
                                 p.reveal(site, true, w, cx)
@@ -343,7 +380,9 @@ mod tests {
         .unwrap();
         let mut opts = EditorOptions::load(dir.path());
         assert_eq!(opts.tex, Follow::Off);
-        assert!(opts.preview_on_save);
+        assert!(opts.preview_on_save && opts.click_sync && opts.italic_variables);
+        opts.click_sync = false;
+        opts.italic_variables = false;
         assert_eq!(opts.auto_archive, AutoArchive::Immediate);
         opts.auto_archive = AutoArchive::FiveMinutes;
         opts.preview_on_save = false;

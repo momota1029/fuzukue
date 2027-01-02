@@ -3,6 +3,7 @@
 #[path = "paper"]
 mod layout {
     mod blocks;
+    pub(crate) mod board;
     mod canvas;
     mod ink;
     #[allow(dead_code)]
@@ -26,10 +27,12 @@ mod layout {
     pub(crate) use mapping::{original_offset, preview_offset};
     pub use placement::Placement;
     pub(crate) use reflow::difference;
-    pub(crate) use sheet::Trail;
+    pub(crate) use sheet::{inline_notation, Trail};
     pub use sheet::{Action, Paper};
     pub use tone::{Raster, Tone};
 }
 
-pub(crate) use layout::{difference, original_offset, preview_offset, Trail};
+pub(crate) use layout::{
+    board, difference, inline_notation, original_offset, preview_offset, Trail,
+};
 pub use layout::{image_names, Action, Canvas, Page, Paper, Placement, Raster, Tone};

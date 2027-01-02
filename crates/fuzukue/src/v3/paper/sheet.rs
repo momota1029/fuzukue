@@ -26,6 +26,9 @@ mod ime_tests;
 
 #[path = "format.rs"]
 mod format;
+pub(crate) use format::inline_notation;
+#[path = "objects.rs"]
+mod objects;
 #[path = "palette.rs"]
 mod palette;
 #[path = "stack.rs"]
@@ -45,6 +48,7 @@ pub enum Action {
     },
     /// The text editor already has the corresponding command selected.
     OpenSource,
+    SourceAt,
     /// A direct drawing command, in the unnormalized editor text.
     Drawing(Range<usize>),
     /// A visual arrow crossed the edge of this manuscript page.
@@ -54,6 +58,7 @@ pub enum Action {
     /// Cancel a pending cursor reveal when the reader follows a link.
     FollowedLink,
     Comments,
+    Objects,
     Scrolled,
     Peek(usize, fuzukue_v3::PreviewSite, bool),
     Inspect(fuzukue_v3::PreviewSite, bool),
@@ -68,6 +73,8 @@ pub struct Paper {
     stack: stack::Stack,
     index: std::sync::Arc<crate::waypoints::Index>,
     writing: bool,
+    pub(crate) linked_source: Cell<bool>,
+    pub(crate) italic_variables: Cell<bool>,
     no_hover: bool,
     reading: crate::waypoints::Columns,
     marks: Vec<Range<usize>>,
@@ -82,6 +89,7 @@ pub struct Paper {
     spelling: Option<spelling::Open>,
     marked: Option<Range<usize>>,
     advances: std::cell::OnceCell<[f32; 128]>,
+    board: objects::Board,
     drag: Option<Drag>,
     selecting: Option<stack::Selection>,
     // A first press can reveal markup and move the glyph under the pointer.
@@ -131,6 +139,10 @@ impl Paper {
             let key = &event.keystroke;
             let mods = key.modifiers;
             let _ = owner.update(cx, |this, cx| {
+                if this.board_key(key, w, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if !this.input.read(cx).focus_handle(cx).is_focused(w) {
                     return;
                 }
@@ -253,6 +265,8 @@ impl Paper {
             stack: Default::default(),
             index: Default::default(),
             writing: false,
+            linked_source: Cell::new(false),
+            italic_variables: Cell::new(true),
             no_hover: false,
             reading: Default::default(),
             marks: Vec::new(),
@@ -265,6 +279,7 @@ impl Paper {
             spelling: None,
             marked: None,
             advances: Default::default(),
+            board: Default::default(),
             drag: None,
             selecting: None,
             first_press: None,
@@ -288,6 +303,7 @@ impl Paper {
         }
     }
     pub fn focus_source(&mut self, cx: &mut Context<Self>) {
+        self.board.reset();
         self.stack.visit = None;
         self.stack.screen = None;
         self.cancel_turn(cx);
@@ -678,6 +694,7 @@ impl Paper {
     }
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.motion = Motion::default();
+        self.board = Default::default();
         self.stack.clear(cx);
         self.index = Default::default();
         self.scroll.set_offset(Default::default());
@@ -729,6 +746,7 @@ impl Paper {
             }
             navigation::relocate(&page.sites, head, site)
         });
+        self.board.install(&page);
         self.discard_page(window, cx);
         self.clicked = saved;
         self.spelling = reopened;
@@ -1076,9 +1094,50 @@ impl Paper {
             return;
         }
         let point = fraction(event.position, bounds);
+        if self.board_press(event, bounds, point, window, cx) {
+            return;
+        }
         if let Some(page) = &self.page {
             if self.follow_link(page.index, point, event, window, cx) {
                 return;
+            }
+        }
+        if self.linked_source.get()
+            && event.click_count == 1
+            && !event.modifiers.shift
+            && !event.modifiers.alt
+            && !event.modifiers.control
+            && !event.modifiers.platform
+            && !self.composing()
+            && self.local.is_none()
+            && self.links_ready(cx)
+        {
+            // Keep the typed page visible. Use the same UTF-8 ranges as the
+            // paper editor, without opening the in-place spelling projection.
+            if let Some((source, sites)) = self.contents(cx) {
+                if let Some(site) = mapping::press(source, sites, point.0, point.1) {
+                    let site = super::headings::title_start(site, sites, source).unwrap_or(site);
+                    let at = if site.kind == Kind::Embedding {
+                        spelling::command(source, site)
+                            .then(|| spelling::near(source, site, point.0))
+                    } else {
+                        Some(if point.0 > (site.left + site.right) * 0.5 {
+                            site.range.end
+                        } else {
+                            site.range.start
+                        })
+                    };
+                    if let Some(at) = at.filter(|&i| source.is_char_boundary(i)) {
+                        let site_kind_is_text = site.kind != Kind::Embedding;
+                        self.focus_source(cx);
+                        self.select(at..at, false, false, window, cx);
+                        cx.emit(Action::SourceAt);
+                        if self.writing && site_kind_is_text {
+                            self.selecting = Some(stack::Selection::new(event.position));
+                        }
+                        return;
+                    }
+                }
             }
         }
         if !self.writing && !self.index.rows.is_empty() {
@@ -1180,6 +1239,10 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.board_track(bounds, pos, held, up, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.selecting.is_some() {
             self.track_selection(pos, held, up, window, cx);
             cx.stop_propagation();
@@ -1357,6 +1420,9 @@ impl Paper {
                     .size_full()
                     .object_fit(ObjectFit::Contain),
             );
+        if let Some(ops) = self.board_preview(page) {
+            sheet = sheet.child(ink::overlay(image.clone(), ops, tone));
+        }
         if !ops.is_empty() {
             sheet = sheet.child(ink::overlay(image, ops, tone));
         }
@@ -1430,6 +1496,12 @@ impl Paper {
                             }),
                     );
                 }
+            }
+        }
+        if self.writing && self.local.is_none() && page.features.place {
+            sheet = self.board_overlay(sheet, page, tone, cx);
+            if self.board.active() {
+                return sheet;
             }
         }
         let input = self.input.read(cx);

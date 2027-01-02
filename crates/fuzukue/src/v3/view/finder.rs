@@ -35,7 +35,8 @@ pub(crate) struct Navigator {
     ledger: Ledger,
     index: Arc<Index>,
     complete: Option<Arc<Index>>,
-    writing: bool,
+    pub(super) ribbon: super::ribbon::State,
+    pub(super) writing: bool,
     current: Option<usize>,
     origin: Option<usize>,
     pending: Option<Destination>,
@@ -80,6 +81,10 @@ impl Navigator {
     }
     pub fn clear_document(&mut self) {
         self.journal.clear_document();
+        if self.ribbon.kind == Some(true) {
+            self.writing = false
+        }
+        self.ribbon = Default::default();
         self.dock = Default::default();
         self.index = Default::default();
         self.complete = None;
@@ -276,6 +281,16 @@ impl Desk {
         }
     }
     pub(crate) fn install_navigation(&mut self, index: Arc<Index>, w: &mut Window, cx: &mut Cx) {
+        let slide = self.paper.read(cx).slides();
+        if self.navigator.ribbon.kind != Some(slide) {
+            if slide {
+                self.navigator.writing = true
+            } else if self.navigator.ribbon.kind == Some(true) {
+                self.navigator.writing = false
+            }
+            self.navigator.ribbon = super::ribbon::State::default();
+            self.navigator.ribbon.kind = Some(slide);
+        }
         self.refresh_dock_index(&index, cx);
         let nav = &mut self.navigator;
         if nav.index.revision != index.revision {
@@ -572,99 +587,19 @@ impl Desk {
         }
         self.open_picker(picker, w, cx)
     }
-    pub(super) fn nav_bar(&self, cx: &Cx) -> impl IntoElement {
+    pub(in crate::view) fn reference_suggestions(&self, cx: &Cx) -> Option<AnyElement> {
+        if !self.panes.paper() || self.paper.read(cx).slides() {
+            return None;
+        }
         let nav = &self.navigator;
-        let active = !nav.index.rows.is_empty();
         let mut bar = h_flex()
-            .id("paper-navigation")
-            .w_full()
-            .flex_none()
-            .overflow_x_scroll()
+            .id("suggested-references")
+            .h(px(32.))
             .px_2()
             .gap_1()
-            .h(px(36.))
-            .bg(rgb(PAPER))
-            .border_b_1()
-            .border_color(rgb(LINE));
-        if active {
-            bar = bar.child(self.dock_toggle(0, cx));
-        }
-        for (write, title) in [(false, tr!("nav-read")), (true, tr!("nav-write"))] {
-            bar = bar.child(btn(
-                if write { "nav-write" } else { "nav-read" },
-                title,
-                nav.writing == write,
-                cx,
-                move |s, w, cx| {
-                    if w.has_marked_text(cx) || s.paper.read(cx).composing() {
-                        return;
-                    }
-                    s.navigator.writing = write;
-                    s.paper.update(cx, |p, cx| p.focus_source(cx));
-                    w.blur(cx);
-                    s.nav_configure(cx);
-                },
-            ));
-        }
-        let p = self.paper.read(cx);
-        let history_title = |site: Site| {
-            nav.index
-                .reading_at(site)
-                .map(|k| {
-                    let i = nav.index.paragraph(k);
-                    if nav.index.rows[i].kind == Kind::Text {
-                        nav.index.nearby(i)
-                    } else {
-                        nav.index.topic(i)
-                    }
-                })
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("p.{}", site.page + 1))
-        };
-        if !self.columns_active() && p.can_return(cx) {
-            bar = bar.child(btn(
-                "nav-back",
-                p.steps_back()
-                    .next()
-                    .map(history_title)
-                    .map(|name| format!("↩ {}{}", short(&name, 14), tr!("nav-return-here")))
-                    .unwrap_or_else(|| tr!("nav-trail").into()),
-                false,
-                cx,
-                |s, w, cx| s.paper.update(cx, |p, cx| p.return_to_link(w, cx)),
-            ))
-        }
-        if !self.columns_active() && p.steps_back().nth(1).is_some() {
-            bar = bar.child(self.route_button(cx));
-        }
-        if !self.columns_active() && p.can_forward(cx) {
-            bar = bar.child(btn(
-                "nav-forward",
-                format!(
-                    "{} ↪ {}",
-                    tr!("nav-trail"),
-                    short(&p.next_link().map(history_title).unwrap_or_default(), 14)
-                ),
-                false,
-                cx,
-                |s, w, cx| s.paper.update(cx, |p, cx| p.forward_link(w, cx)),
-            ))
-        }
-        if !active {
-            if self.pages > 0 {
-                bar = bar
-                    .child(btn(
-                        "nav-fallback",
-                        tr!("v3-paper-contents"),
-                        false,
-                        cx,
-                        |s, w, cx| s.choose_heading(w, cx),
-                    ))
-                    .child(label(tr!("nav-inactive")))
-            }
-            return bar;
-        }
-        bar = bar.child(div().flex_1());
+            .flex_none()
+            .overflow_x_scroll();
+        let mut visible = false;
         if nav.writing && !self.paper.read(cx).composing() && self.nav_live(cx) {
             let editor = self.source.read(cx);
             let end = editor.cursor();
@@ -684,6 +619,7 @@ impl Desk {
                     })
                     .take(3)
                 {
+                    visible = true;
                     let snapshot = text.clone();
                     bar = bar.child(btn(
                         &format!("suggest{i}"),
@@ -703,14 +639,7 @@ impl Desk {
                 }
             }
         }
-        if nav.writing {
-            bar = bar.child(btn("nav-insert", tr!("nav-add"), false, cx, |s, w, cx| {
-                s.show_nav(Pane::Insert, w, cx)
-            }));
-        }
-        bar = bar
-            .child(self.dock_options(cx))
-            .child(self.dock_toggle(1, cx));
-        bar
+        visible.then(|| bar.into_any_element())
     }
 }
+mod compact;

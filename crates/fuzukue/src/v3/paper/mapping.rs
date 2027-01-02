@@ -152,11 +152,12 @@ pub(super) struct Offsets {
 impl Offsets {
     pub(super) fn new(text: &str) -> Self {
         let bom = bom_len(text);
-        let mut math = if text.contains("'$") {
-            fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text))
-        } else {
-            Default::default()
-        };
+        let mut math =
+            if text.contains("'$") || text.contains("\\wire(") || text.contains("\\place(") {
+                fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text))
+            } else {
+                Default::default()
+            };
         // Only the replacement boundaries are used for hit testing.
         math.text = String::new();
         let mut breaks = Vec::new();
@@ -194,7 +195,7 @@ pub(crate) fn preview_offset(text: &str, cursor: usize) -> Option<usize> {
 
 pub(super) fn normalized_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let bom = bom_len(text);
-    let math = if text.contains("'$") {
+    let math = if text.contains("'$") || text.contains("\\wire(") || text.contains("\\place(") {
         fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text))
     } else {
         Default::default()

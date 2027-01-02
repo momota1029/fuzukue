@@ -90,7 +90,7 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 unicode-script = "0.5"
 unicode-segmentation = "1"
 
-[dev-dependencies]
+zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
 
 [build-dependencies]

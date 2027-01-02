@@ -3,7 +3,7 @@ use fuzukue_v3::layout::source_labels;
 mod chat_files;
 mod composition;
 mod editor;
-mod finder;
+mod notation;
 pub(crate) use editor::{AutoArchive, EditorOptions, SourceJump};
 pub(crate) use finder::Navigator;
 mod tex;
@@ -18,10 +18,13 @@ mod comments;
 mod diagnostic;
 pub(crate) use diagnostic::PaperError;
 mod drawing;
+pub(crate) use drawing::fit_shape;
 mod github;
 mod insert;
 mod layout;
 mod page;
+mod presentation;
+mod ribbon;
 use crate::{appearance::rgb, rows::Rows};
 pub(crate) use comments::Comments;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -58,6 +61,7 @@ mod activity;
 mod method;
 pub(super) use method::Method;
 mod article;
+mod finder;
 pub(crate) use article::Article;
 mod guide;
 mod reception;
@@ -256,6 +260,7 @@ impl Desk {
                     {
                         this.language.complete()
                     }
+                    "g" if this.paper.read(cx).board_info().0 > 0 => return,
                     "g" if !this.dialogue()
                         && this.panes.paper()
                         && this.pages > 1
@@ -303,8 +308,11 @@ impl Desk {
     }
 
     fn set_panes(&mut self, panes: Panes, w: &mut Window, cx: &mut Cx) {
-        if w.has_marked_text(cx) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() {
             return;
+        }
+        if !panes.code() {
+            self.math_review = None;
         }
         self.panes = panes;
         if !panes.code() || !panes.paper() {
@@ -775,6 +783,17 @@ impl Desk {
                         }
                     }
                 } else {
+                    let opener = desk.clone();
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new(tr!("v3-open-manuscript"))
+                                .icon(icon!("folder"))
+                                .on_click(move |_, w, cx| {
+                                    let _ = opener
+                                        .update(cx, |s, cx| s.choose_manuscript(false, w, cx));
+                                }),
+                        )
+                        .separator();
                     if desk.upgrade().is_some_and(|d| {
                         d.read(cx).tab_app() == "research" && d.read(cx).tabs.thread_settings
                     }) {
@@ -1552,6 +1571,14 @@ impl Desk {
             && self.layout_error.is_some()
             && !self.paper.read(cx).mapped(cx);
         let code_visible = self.panes.code() || repair;
+        self.paper
+            .read(cx)
+            .italic_variables
+            .set(self.editor_options.italic_variables);
+        self.paper
+            .read(cx)
+            .linked_source
+            .set(self.panes == Panes::Both && self.editor_options.click_sync && !repair);
         let code = Editor::new(&self.source)
             .font_family(self.appearance.code_family())
             .w_full()
@@ -1564,7 +1591,10 @@ impl Desk {
                     || (!code_visible && self.navigator.reading()),
             );
         let panes = h_flex().size_full().relative().min_w_0().min_h_0().child(
-            div()
+            v_flex()
+                .when(code_visible && self.math_review.is_some(), |d| {
+                    d.child(self.notation_tools(cx))
+                })
                 .h_full()
                 .overflow_hidden()
                 .when(self.panes == Panes::Code || repair, |d| d.w_full())
@@ -1575,27 +1605,100 @@ impl Desk {
                 .when(!code_visible, |d| {
                     d.absolute().left_0().top_0().w(px(1.)).opacity(0.)
                 })
-                .when(code_visible, |d| {
-                    d.on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(|s, event: &gpui_kit::MouseDownEvent, w, cx| {
-                            if w.has_marked_text(cx) {
-                                return;
-                            }
-                            s.paper.update(cx, |p, cx| p.focus_source(cx));
-                            s.source_jump = None;
-                            let m = event.modifiers;
-                            if event.click_count == 1
-                                && !m.alt
-                                && !m.shift
-                                && (m.control || (cfg!(target_os = "macos") && m.platform))
-                            {
-                                s.request_jump(true, w, cx);
-                            }
-                        }),
-                    )
-                })
-                .child(code),
+                .child(
+                    div()
+                        .relative()
+                        .min_h_0()
+                        .flex_1()
+                        .w_full()
+                        .overflow_hidden()
+                        .when(code_visible, |d| {
+                            d.capture_any_mouse_down(cx.listener(
+                                |s, event: &gpui_kit::MouseDownEvent, w, cx| {
+                                    s.source_press = None;
+                                    s.source_pulse = None;
+                                    let m = event.modifiers;
+                                    if event.button != gpui_kit::MouseButton::Left
+                                        || w.has_marked_text(cx)
+                                        || s.paper.read(cx).composing()
+                                    {
+                                        return;
+                                    }
+                                    let input = s.source.read(cx);
+                                    let r = input.selected_range();
+                                    if event.click_count == 1
+                                        && !m.alt
+                                        && !m.shift
+                                        && (m.control
+                                            || (cfg!(target_os = "macos") && m.platform)
+                                            || (s.panes == Panes::Both
+                                                && s.editor_options.click_sync
+                                                && !m.platform))
+                                    {
+                                        s.source_press = Some((
+                                            event.position,
+                                            (r.start, r.end, input.is_selection_reversed()),
+                                        ));
+                                    }
+                                    s.paper.update(cx, |p, cx| p.focus_source(cx));
+                                    s.source_jump = None;
+                                },
+                            ))
+                            .on_mouse_up(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(|s, e: &gpui_kit::MouseUpEvent, w, cx| {
+                                    let Some((start, prior)) = s.source_press.take() else {
+                                        return;
+                                    };
+                                    if (start.x - e.position.x).abs() > px(4.)
+                                        || (start.y - e.position.y).abs() > px(4.)
+                                        || !s.source.read(cx).selected_range().is_empty()
+                                        || e.modifiers.shift
+                                        || e.modifiers.alt
+                                    {
+                                        return;
+                                    }
+                                    s.request_jump(true, w, cx);
+                                    if let Some(job) = &mut s.source_jump {
+                                        job.before_click = Some(prior);
+                                    }
+                                }),
+                            )
+                        })
+                        .relative()
+                        .child(code)
+                        .when_some(
+                            self.source_pulse.and_then(|(_, at)| {
+                                let input = self.source.read(cx);
+                                let (caret, line) = input.cursor_layout()?;
+                                let center = caret.center() + input.scroll_offset();
+                                let bounds = input.input_bounds();
+                                (code_visible
+                                    && at == input.cursor()
+                                    && input.selected_range().is_empty()
+                                    && bounds.contains(&center))
+                                .then_some((
+                                    caret.top() + input.scroll_offset().y - bounds.top(),
+                                    line,
+                                ))
+                            }),
+                            |d, (y, h)| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(y)
+                                        .w_full()
+                                        .h(h)
+                                        .bg(gpui_kit::rgba(0x16ab9824)),
+                                )
+                            },
+                        ),
+                )
+                .relative()
+                .when(code_visible && self.math_review.is_none(), |d| {
+                    d.children(self.selection_tools(cx))
+                }),
         );
         if !self.panes.paper() {
             return self.with_diagnostics(panes, cx);
@@ -1609,17 +1712,36 @@ impl Desk {
             .overflow_y_scroll()
             .track_scroll(self.paper.read(cx).scroll_handle())
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
-            .items_center()
+            .when(
+                !self.editing_slides(cx) || self.navigator.ribbon.zoom == 0,
+                |d| d.items_center(),
+            )
             .bg(rgb(0xe9eeeb))
-            .px(px(26.))
-            .py_5();
+            .when(!self.editing_slides(cx), |d| d.px(px(26.)).py_5())
+            .when(self.editing_slides(cx), |d| d.p_3().overflow_x_scroll());
         if self.pages == 0 && self.layout_error.is_none() {
             canvas = canvas.child(div().pt_12().child(label(tr!("v3-typesetting"))));
         }
         canvas = canvas.child(
             div()
-                .w_full()
-                .max_w(px(900.))
+                .when(
+                    !self.editing_slides(cx) || self.navigator.ribbon.zoom == 0,
+                    |d| d.w_full(),
+                )
+                .when(
+                    self.editing_slides(cx) && self.navigator.ribbon.zoom > 0,
+                    |d| {
+                        d.w(px(self.sheet.0 * self.navigator.ribbon.zoom as f32 / 100.))
+                            .mx_auto()
+                    },
+                )
+                .max_w(px(if !self.editing_slides(cx) {
+                    900.
+                } else if self.navigator.ribbon.zoom == 0 {
+                    self.navigator.ribbon.fit_width
+                } else {
+                    self.sheet.0 * 2.2
+                }))
                 .flex_none()
                 .child(self.paper.clone()),
         );
@@ -1631,19 +1753,14 @@ impl Desk {
                     .min_w_0()
                     .min_h_0()
                     .h_full()
-                    .when(self.columns_active(), |d| {
-                        d.child(
-                            h_flex()
-                                .w_full()
-                                .h(px(26.))
-                                .px_2()
-                                .flex_none()
-                                .child(self.dock_location(cx)),
-                        )
-                    })
-                    .child(self.nav_bar(cx))
-                    .children(self.directions(false, cx))
-                    .child(self.dock_center(scroll::frame(canvas, handle).into_any_element(), cx)),
+                    .child(
+                        if self.editing_slides(cx) && self.navigator.ribbon.handout {
+                            self.handout(cx)
+                        } else {
+                            self.dock_center(scroll::frame(canvas, handle).into_any_element(), cx)
+                        },
+                    )
+                    .when(self.editing_slides(cx), |d| d.child(self.speaker_strip(cx))),
             )
         });
         self.with_diagnostics(panes, cx)
@@ -2277,6 +2394,9 @@ impl Desk {
         } else {
             ""
         };
+        if !dialogue && !self.file.is_empty() && !self.special() && self.article.is_none() {
+            return self.compact_bar(saving, cx);
+        }
         bar()
             .when(dialogue, |d| {
                 d.child(icon!("message-square"))
@@ -2447,98 +2567,7 @@ impl Desk {
                 if let Some(article) = &self.article {
                     return self.article_tools(article, d, cx);
                 }
-                let slides = self.paper.read(cx).slides();
-                let insert = self.can_insert(cx) && (self.pages > 0 || self.panes.code());
-                let d = d.when(insert && !slides, |bar| {
-                    bar.child(self.composition_button(cx))
-                        .child(self.insert_button(cx))
-                });
-                d.when(
-                    self.tab_app() == "studio" && !self.tex.paired && !slides,
-                    |bar| {
-                        bar.child(symbol(
-                            "write-body",
-                            tr!("v3-article-open"),
-                            icon!("file-pen-line"),
-                            false,
-                            cx,
-                            Self::write_body,
-                        ))
-                    },
-                )
-                .when(
-                    self.panes.paper() && self.paper.read(cx).selected_text(cx).is_some(),
-                    |d| {
-                        d.child(btn(
-                            "annotate",
-                            tr!("v3-add-comment"),
-                            true,
-                            cx,
-                            |s, w, cx| s.start_note(w, cx),
-                        ))
-                        .child(btn(
-                            "selection-ask",
-                            tr!("nav-ask-selection"),
-                            false,
-                            cx,
-                            Self::attach_selection,
-                        ))
-                    },
-                )
-                .when(self.panes.paper() && insert && !slides, |d| {
-                    d.child(btn("drawing", tr!("v3-draw"), false, cx, |s, w, cx| {
-                        s.open_drawing(None, w, cx)
-                    }))
-                })
-                .when(self.panes.paper() && self.pages > 1, |d| {
-                    d.child(self.page_step(false, cx))
-                        .child(self.page_number(cx))
-                        .child(self.page_step(true, cx))
-                })
-                .when(insert && slides, |bar| bar.child(self.insert_button(cx)))
-                .when(self.tex.paired, |d| d.child(self.tex.button(cx)))
-                .child(symbol(
-                    "save-manuscript",
-                    tr!("v3-save-as"),
-                    icon!("v3-save"),
-                    false,
-                    cx,
-                    |s, w, cx| s.choose_manuscript(true, w, cx),
-                ))
-                .child(symbol(
-                    "preview",
-                    if self.panes.paper() {
-                        tr!("v3-hide-paper")
-                    } else {
-                        tr!("v3-show-paper")
-                    },
-                    icon!("file-text"),
-                    self.panes.paper(),
-                    cx,
-                    |s, w, cx| s.set_panes(s.panes.toggle_paper(), w, cx),
-                ))
-                .child(symbol(
-                    "source",
-                    if self.panes.code() {
-                        tr!("v3-hide-code")
-                    } else {
-                        tr!("v3-show-code")
-                    },
-                    icon!("v3-code"),
-                    self.panes.code(),
-                    cx,
-                    |s, w, cx| s.set_panes(s.panes.toggle_code(), w, cx),
-                ))
-                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
-                .child(btn("pdf", "PDF", false, cx, |s, w, cx| {
-                    s.export("pdf", w, cx)
-                }))
-                .child(btn("tex", "TeX", false, cx, |s, w, cx| {
-                    s.export("tex", w, cx)
-                }))
-                .child(btn("tex-zip", tr!("v3-tex-zip"), false, cx, |s, w, cx| {
-                    s.export("zip", w, cx)
-                }))
+                d
             })
             .id("workspace-tools")
             .overflow_x_scroll()
@@ -2805,6 +2834,9 @@ impl Desk {
         }
         d.into_any_element()
     }
+    fn manuscript_tabs(&self) -> bool {
+        !self.special() && !self.file.is_empty() && !is_dialogue(&self.file)
+    }
     fn title(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         use gpui_kit::{assets::IconName, MouseButton, WindowControlArea as Area};
         let drag = w.use_keyed_state("v3-title-drag", cx, |_, _| std::cell::Cell::new(false));
@@ -2813,6 +2845,13 @@ impl Desk {
         } else {
             self.apps[self.active].name.clone()
         };
+        let tabs = self.manuscript_tabs();
+        let connection = self
+            .workspace
+            .upgrade()
+            .map(|h| h.read(cx).links.status())
+            .unwrap_or_default();
+        let server = &self.servers.items[self.servers.current].0;
         let bar = h_flex()
             .h(px(40.))
             .flex_none()
@@ -2821,10 +2860,12 @@ impl Desk {
             .border_color(rgb(LINE))
             .bg(rgb(0xf6f8f7))
             .when(cfg!(target_os = "macos"), |d| d.pl(px(82.)))
+            .when(tabs, |d| d.child(self.document_tabs(cx)))
             .child(
                 h_flex()
                     .h_full()
-                    .flex_1()
+                    .when(tabs, |d| d.w(px(54.)).flex_none())
+                    .when(!tabs, |d| d.flex_1())
                     .id("v3-title")
                     .gap_2()
                     .px_2()
@@ -2846,32 +2887,40 @@ impl Desk {
                             w.start_window_move()
                         }
                     })
-                    .child(
-                        h_flex()
-                            .size(px(24.))
-                            .justify_center()
-                            .rounded_md()
-                            .bg(rgb(GREEN))
-                            .text_color(rgb(PAPER))
-                            .child(icon!("book-open")),
-                    )
-                    .child(div().font_semibold().child("fuzukue"))
-                    .child(label(" / "))
-                    .child(label(title))
-                    .child(label(" / "))
-                    .child(label(self.servers.items[self.servers.current].0.clone())),
+                    .when(!tabs, |d| {
+                        d.child(
+                            h_flex()
+                                .size(px(24.))
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(GREEN))
+                                .text_color(rgb(PAPER))
+                                .child(icon!("book-open")),
+                        )
+                        .child(div().font_semibold().child("fuzukue"))
+                        .child(label(" / "))
+                        .child(label(title))
+                        .child(label(" / "))
+                        .child(label(server.clone()))
+                    }),
             )
             .when(self.office.enabled, |d| d.child(self.office_button(cx)))
-            .child(btn(
-                "connections",
-                self.workspace
-                    .upgrade()
-                    .map(|h| h.read(cx).links.status())
-                    .unwrap_or_default(),
-                false,
-                cx,
-                |s, w, cx| connections::open(s, w, cx),
-            ))
+            .when(!connection.is_empty(), |d| {
+                if tabs && connection == tr!("v3-connections") {
+                    d.child(symbol(
+                        "connections",
+                        &format!("{connection} · {server}"),
+                        icon!("server"),
+                        false,
+                        cx,
+                        |s, w, cx| connections::open(s, w, cx),
+                    ))
+                } else {
+                    d.child(btn("connections", connection, false, cx, |s, w, cx| {
+                        connections::open(s, w, cx)
+                    }))
+                }
+            })
             .child(symbol(
                 "settings",
                 tr!("v3-common-settings"),
@@ -3255,11 +3304,16 @@ impl Render for Desk {
             .flex_1()
             .min_w_0()
             .when(self.apps_open, |d| d.child(self.manage_activities(cx)))
-            .when(
-                !self.special() && !self.file.is_empty() && !is_dialogue(&self.file),
-                |d| d.child(self.document_tabs(cx)),
-            )
             .child(self.toolbar(cx))
+            .when(
+                self.manuscript_tabs() && self.article.is_none() && !self.dialogue(),
+                |d| {
+                    d.when(self.editing_slides(cx), |d| {
+                        d.child(self.slide_controls(cx)).child(self.ribbon(cx))
+                    })
+                    .children(self.reference_suggestions(cx))
+                },
+            )
             .when(
                 self.article.is_none() && self.panes.code() && !self.dialogue() && !self.special(),
                 |d| d.children(self.language_bar(cx)),
@@ -3313,7 +3367,39 @@ impl Render for Desk {
                     .child(self.composer(cx))
                 },
             );
-        let (left, right) = self.column_widths(docked, w);
+        let (mut left, mut right) = self.column_widths(docked, w);
+        let editing = self.editing_slides(cx)
+            && !self.dialogue()
+            && !self.special()
+            && self.review.is_none()
+            && self.conflicts.is_empty()
+            && self.archive.is_none()
+            && self.article.is_none()
+            && !self.office.open;
+        let strip = editing && !self.navigator.ribbon.library && !self.ribbon_searching();
+        let properties = editing && !self.navigator.ribbon.reference && !self.ribbon_pinned();
+        let wide = f32::from(w.viewport_size().width);
+        let available = f32::from(w.viewport_size().height)
+            - if self.navigator.ribbon.expanded {
+                430.
+            } else {
+                332.
+            };
+        self.navigator.ribbon.fit_width =
+            (available.max(160.) * self.sheet.0 / self.sheet.1.max(1.)).clamp(260., 2000.);
+        if strip {
+            left = if wide < 700. {
+                0.
+            } else if wide < 1000. {
+                132.
+            } else {
+                176.
+            }
+        }
+        if properties {
+            right = if wide < 1110. { 0. } else { 212. }
+        }
+
         v_flex()
             .id("v3-desk")
             .capture_any_mouse_down(cx.listener(|s, _, _, _| {
@@ -3356,7 +3442,9 @@ impl Render for Desk {
                         .w_full()
                         .relative()
                         .when(left > 0., |row| {
-                            row.child(if docked {
+                            row.child(if strip {
+                                self.thumb_strip(left, cx)
+                            } else if docked {
                                 self.dock_side(0, left, w, cx)
                             } else {
                                 self.rail(left, cx)
@@ -3364,14 +3452,18 @@ impl Render for Desk {
                         })
                         .child(center)
                         .when(right > 0., |row| {
-                            row.child(if docked {
+                            row.child(if properties {
+                                self.properties(right, cx)
+                            } else if docked {
                                 self.dock_side(1, right, w, cx)
                             } else {
                                 self.inbox(right, w, cx)
                             })
                         })
-                        .when(left > 0., |row| row.child(layout::handle(true, left, cx)))
-                        .when(right > 0., |row| {
+                        .when(left > 0. && !strip, |row| {
+                            row.child(layout::handle(true, left, cx))
+                        })
+                        .when(right > 0. && !properties, |row| {
                             row.child(layout::handle(false, right, cx))
                         })
                         .when(self.layout.dragging(), |d| d.child(layout::capture(cx)))

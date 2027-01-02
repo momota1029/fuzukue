@@ -83,6 +83,8 @@ pub(super) struct Slides(Arc<[Slide]>);
 
 #[derive(Deserialize)]
 struct Slide {
+    #[serde(default)]
+    title: String,
     first: usize,
     end: usize,
     #[serde(default)]
@@ -113,6 +115,34 @@ impl Slides {
 }
 
 impl Page {
+    /// Logical slides and their reveal steps, from the validated layout.
+    pub(crate) fn slide_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        self.slides.0.iter().map(|s| s.first..s.end).collect()
+    }
+
+    /// A projection receives no source text, private history or editor commands.
+    pub(crate) fn slide_links(&self) -> Vec<([f32; 4], usize)> {
+        self.features
+            .links
+            .iter()
+            .map(|l| {
+                let s = l.origin;
+                (
+                    [
+                        s.left / self.width_pt,
+                        s.top / self.height_pt,
+                        s.right / self.width_pt,
+                        s.bottom / self.height_pt,
+                    ],
+                    l.target.page,
+                )
+            })
+            .collect()
+    }
+    pub(crate) fn into_projection(self) -> (u64, Arc<gpui_kit::RenderImage>) {
+        (self.features.revision, self.raster.image)
+    }
+
     pub(super) fn insertion(&self) -> Option<usize> {
         self.at_step(self.index)
     }
@@ -125,7 +155,14 @@ impl Page {
         let closing = usize::from(self.source[byte..].starts_with('}'));
         Some((byte + closing, last + 1))
     }
-    fn at_step(&self, index: usize) -> Option<usize> {
+    pub(crate) fn titles(&self) -> Vec<(usize, usize, String)> {
+        self.slides
+            .0
+            .iter()
+            .map(|s| (s.first, s.end, s.title.clone()))
+            .collect()
+    }
+    pub(crate) fn at_step(&self, index: usize) -> Option<usize> {
         let slide = self.slides.at(index)?;
         if slide.insertions.len() != slide.end - slide.first {
             return None;
@@ -261,6 +298,14 @@ impl Canvas {
             super::relations::Relations::read(&frame, page, book.count, book.width, book.height);
         let links = super::links::collect(&frame, page, book.count, book.width, book.height);
         self.images.update(images);
+        self.state.effects = super::board::effects(&source, book);
+        self.state.background = book
+            .slides
+            .0
+            .iter()
+            .position(|r| r.first <= page && page < r.end)
+            .and_then(|i| super::board::compact::background(&source, i))
+            .map(|v| v.1);
         let pixels = self
             .state
             .draw_with_images(
@@ -534,6 +579,19 @@ mod tests {
                 frame.frame,
                 &HashMap::new(),
             ))?;
+            assert_eq!(page.slide_ranges(), [0..2, 2..3]);
+            let deck = super::super::board::deck(&page).expect("indented deck");
+            assert_eq!(deck.len(), 2);
+            assert_eq!(&source[deck[0].title.clone()], "最初");
+            let mut expanded = source.clone();
+            let (r, v) =
+                super::super::board::table(&source, deck[0].end, (720., 405.), false, "A\tB\n1\t2")
+                    .unwrap();
+            expanded.replace_range(r, &v);
+            assert_eq!(
+                composer.view(file, &expanded, &files, index, None)?.count,
+                3
+            );
             assert_eq!(page.insertion(), Some(at), "step {index}");
             assert_eq!(page.after_slide(), Some(after), "step {index}");
         }

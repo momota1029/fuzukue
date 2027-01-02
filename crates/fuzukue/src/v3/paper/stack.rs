@@ -153,6 +153,7 @@ pub(super) struct Stack {
     restored: bool,
     pages: BTreeMap<usize, Page>,
     band: Band,
+    thumbnails: std::cell::RefCell<std::collections::VecDeque<usize>>,
     step: f32,
     previous_scroll: Option<Pixels>,
     jump: Option<usize>,
@@ -208,9 +209,11 @@ impl Stack {
     fn trim(&mut self, cx: &mut App) {
         let keep = self.band.start.saturating_sub(PREFETCH + 1)
             ..self.band.end.saturating_add(PREFETCH + 1);
-        self.failed.retain(|i, _| keep.contains(i));
+        let recent = self.thumbnails.get_mut();
+        self.failed
+            .retain(|i, _| keep.contains(i) || recent.contains(i));
         self.pages.retain(|i, p| {
-            if keep.contains(i) {
+            if keep.contains(i) || recent.contains(i) {
                 true
             } else {
                 cx.drop_image(p.raster.image.clone(), None);
@@ -371,6 +374,9 @@ impl Paper {
             self.revealed.clear()
         }
         self.index = index;
+        if !writing {
+            self.board.reset();
+        }
         self.writing = writing;
         self.no_hover = no_hover;
         cx.notify();
@@ -803,6 +809,37 @@ impl Paper {
         false
     }
 
+    pub fn reveal_click(
+        &mut self,
+        site: PreviewSite,
+        old: (usize, usize, bool),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(from) = self.viewport() else {
+            return false;
+        };
+        let position = self.position();
+        if !self.links_ready(cx) || !self.reveal(site, true, w, cx) {
+            return false;
+        }
+        let (start, end, reverse) = old;
+        self.remember_link(from, site, position, false, cx);
+        if let Some(last) = self
+            .stack
+            .history
+            .back_mut()
+            .filter(|s| s.sites == (from, site))
+        {
+            let input = self.input.read(cx);
+            if start <= end && end <= input.text().len() {
+                last.selection = (start..end, reverse);
+            }
+        }
+        cx.emit(Action::FollowedLink);
+        true
+    }
+
     pub fn reveal_heading(
         &mut self,
         site: PreviewSite,
@@ -1083,6 +1120,7 @@ impl Paper {
         }
         if self.composing()
             || self.drag.is_some()
+            || self.board.tracking()
             || self.selecting.is_some()
             || !self
                 .stack
@@ -1207,6 +1245,25 @@ impl Paper {
         .detach();
     }
 
+    // Limit the extra rasters to a viewport plus a few recently seen slides.
+    pub(crate) fn visible_thumbnail(&self, i: usize) {
+        if !self.writing || !self.slides() {
+            return;
+        }
+        let mut queue = self.stack.thumbnails.borrow_mut();
+        queue.retain(|&n| n != i);
+        queue.push_front(i);
+        queue.truncate(MAX_VISIBLE);
+    }
+    pub(crate) fn thumbnail(&self, i: usize) -> Option<Arc<gpui_kit::RenderImage>> {
+        let p = self.page.as_ref()?;
+        let page = if p.index == i {
+            p
+        } else {
+            self.stack.pages.get(&i).filter(|q| same_book(p, q))?
+        };
+        Some(page.raster.image.clone())
+    }
     /// Return an (accepted revision, page, width, resize-only) job.
     pub fn page_job(&self) -> Option<(u64, usize, u32, bool)> {
         let active = self.page.as_ref()?;
@@ -1237,6 +1294,24 @@ impl Paper {
         }
         if !crisp(active, width) && ready(active.index) {
             return Some((revision, active.index, width, true));
+        }
+        if self.writing && active.features.place {
+            let band = active.index.saturating_sub(PREFETCH + 1)
+                ..active.count.min(active.index + PREFETCH + 2);
+            for i in self.stack.thumbnails.borrow().iter().copied().chain(band) {
+                if i < active.count
+                    && i != active.index
+                    && ready(i)
+                    && !self
+                        .stack
+                        .pages
+                        .get(&i)
+                        .is_some_and(|p| same_book(p, active))
+                {
+                    return Some((revision, i, 420, false));
+                }
+            }
+            return None;
         }
         if active.count <= 1 || self.stack.step <= 0. {
             return None;
@@ -1288,6 +1363,9 @@ impl Paper {
             self.finish_screen(w, cx);
         } else if self.stack.pending == Some(i) && self.motion.turn.is_none() {
             self.activate_page(i, w, cx);
+        }
+        if self.writing && self.slides() {
+            cx.emit(Action::Objects)
         }
         self.stack.trim(cx);
         cx.notify();
@@ -1385,7 +1463,10 @@ impl Paper {
                             if this.follow_link(i, (x, y), e, w, cx) {
                                 return;
                             }
-                            if !this.writing && !this.index.rows.is_empty() {
+                            if !this.linked_source.get()
+                                && !this.writing
+                                && !this.index.rows.is_empty()
+                            {
                                 return;
                             }
                             if this.stack.pages.get(&i).is_some_and(|page| {
@@ -1429,6 +1510,19 @@ impl Render for Paper {
             raster.prepare(tone, w, cx);
         }
         let mark = self.stack.reveal;
+        if self.writing && self.slides() {
+            let index = self.page.as_ref().unwrap().index;
+            if self.stack.jump.take().is_some() {
+                self.scroll.set_offset(Default::default())
+            }
+            self.stack.band = Band::new(
+                self.page.as_ref().unwrap().count,
+                640.,
+                index as f32 * 640.,
+                1.,
+            );
+            return self.sheet(tone, w, cx).into_any_element();
+        }
         let Some(page) = self.page.as_ref().filter(|p| p.count > 1) else {
             if let Some(mark) = mark {
                 let jump = self.stack.jump.take().is_some();

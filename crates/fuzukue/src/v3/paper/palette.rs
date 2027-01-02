@@ -146,7 +146,7 @@ impl Paper {
         }
         let Some(edit) = self
             .format_target(w, cx)
-            .and_then(|target| target.edit(action))
+            .and_then(|target| target.edit_styled(action, self.italic_variables.get()))
         else {
             return false;
         };

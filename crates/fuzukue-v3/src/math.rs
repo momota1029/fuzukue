@@ -376,8 +376,10 @@ pub fn spelling(c: char) -> Option<String> {
         .map(|(name, _)| name.to_string())
 }
 
+pub mod figures;
 #[derive(Default)]
 pub struct Notation {
+    panels: figures::Map,
     pub text: String,
     // End positions in the lowered and original byte streams, in order.
     ends: Vec<(usize, usize)>,
@@ -398,11 +400,13 @@ impl Notation {
         }
         Self {
             text: source.to_owned(),
+            panels: Default::default(),
             ends,
         }
     }
 
     pub fn original(&self, n: usize) -> Option<usize> {
+        let n = self.panels.get(n, true)?;
         let i = self.ends.partition_point(|&(at, _)| at <= n);
         if i == 0 {
             return Some(n);
@@ -412,11 +416,13 @@ impl Notation {
     }
     pub fn lowered(&self, n: usize) -> Option<usize> {
         let i = self.ends.partition_point(|&(_, src)| src <= n);
-        if i == 0 {
-            return Some(n);
-        }
-        let (at, src) = self.ends[i - 1];
-        at.checked_add(n - src)
+        let m = if i == 0 {
+            n
+        } else {
+            let (at, src) = self.ends[i - 1];
+            at.checked_add(n - src)?
+        };
+        self.panels.get(m, false)
     }
 }
 
@@ -534,13 +540,19 @@ pub fn lower(source: &str) -> Notation {
 /// Keep source spans intact for native math. Older manuscripts may refer
 /// to a locally bound quoted formula by its bare name instead of \name;.
 pub fn for_composer(source: &str) -> Notation {
-    if !source.contains("'$") {
-        return Notation {
+    let mut out = if source.contains("'$") {
+        prepare(source, false)
+    } else {
+        Notation {
             text: source.into(),
-            ends: vec![],
-        };
+            ..Default::default()
+        }
+    };
+    if let Some((text, map)) = figures::expand(&out.text) {
+        out.text = text;
+        out.panels = map;
     }
-    prepare(source, false)
+    out
 }
 
 fn prepare(source: &str, expand_symbols: bool) -> Notation {

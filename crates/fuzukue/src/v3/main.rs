@@ -348,6 +348,9 @@ struct Desk {
     editor_options: view::EditorOptions,
     tex: view::TexState,
     source_jump: Option<view::SourceJump>,
+    source_press: Option<(gpui_kit::Point<gpui_kit::Pixels>, (usize, usize, bool))>,
+    source_pulse: Option<(Instant, usize)>,
+    math_review: Option<(usize, usize, std::ops::Range<usize>)>,
     redraw: bool,
     draw_id: u64,
     page: usize,
@@ -424,11 +427,28 @@ impl Desk {
     fn new_source(w: &mut Window, cx: &mut Cx) -> Input {
         let source = input(w, cx, "");
         source.update(cx, |editor, _| editor.set_editing_rules(indent::rules()));
-        let selected = std::cell::Cell::new(false);
-        cx.observe(&source, move |_, input, cx| {
-            let has = !input.read(cx).selected_range().is_empty();
-            if selected.replace(has) != has {
-                cx.notify()
+        let mut selected = None;
+        cx.observe_in(&source, w, move |this, input, w, cx| {
+            if this.source != input {
+                return;
+            }
+            let editor = input.read(cx);
+            let r = editor.selected_range();
+            if this
+                .math_review
+                .as_ref()
+                .is_some_and(|(_, _, old)| *old != r)
+            {
+                this.math_review = None;
+            }
+            let next = (!r.is_empty()).then(|| (r, editor.cursor(), editor.scroll_offset()));
+            if selected != next {
+                selected = next;
+                cx.notify();
+                // Cursor geometry is finalized during prepaint.
+                if selected.is_some() {
+                    cx.on_next_frame(w, |_, _, cx| cx.notify());
+                }
             }
         })
         .detach();
@@ -450,6 +470,11 @@ impl Desk {
                 return;
             }
             match event.clone() {
+                paper::Action::SourceAt => {
+                    this.source_jump = None;
+                    this.pulse_source(cx);
+                }
+                paper::Action::Objects => {}
                 paper::Action::Comments => this.open_comments(cx),
                 paper::Action::Scrolled => {
                     this.reading_scrolled();
@@ -579,6 +604,9 @@ impl Desk {
             editor_options: view::EditorOptions::load(&config.profile),
             tex: Default::default(),
             source_jump: None,
+            source_press: None,
+            source_pulse: None,
+            math_review: None,
             automatic_turns: Default::default(),
             config,
             apps,
@@ -793,6 +821,9 @@ impl Desk {
             || self.app_reply.is_some()
     }
     fn edited(&mut self) {
+        self.source_press = None;
+        self.source_pulse = None;
+        self.math_review = None;
         self.source_jump = None;
         self.editing = Instant::now();
         self.invalidate()

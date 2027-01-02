@@ -470,7 +470,12 @@ impl Desk {
             .h_full()
             .overflow_x_scroll()
             .gap_1();
-        for (i, path) in self.tabs.open(self.tab_app()).iter().enumerate() {
+        let open = self.tabs.open(self.tab_app());
+        for (i, path) in open
+            .iter()
+            .chain((!open.contains(&self.file)).then_some(&self.file))
+            .enumerate()
+        {
             let selected = path == &self.file;
             let dirty = if selected {
                 self.dirty(cx) || self.comments.pending(cx)
@@ -483,7 +488,14 @@ impl Desk {
             let caption = format!(
                 "{}{}",
                 if dirty { "● " } else { "" },
-                fuzukue_v3::leaf(path)
+                self.tab_source(path)
+                    .and_then(|field| {
+                        let rope = field.read(cx).text();
+                        // A bounded header read even when several books are parked.
+                        let end = rope.floor_char_boundary(rope.len().min(16384));
+                        manuscript_title(&rope.slice(..end).to_string())
+                    })
+                    .unwrap_or_else(|| file_caption(path))
             );
             tabs = tabs.child(
                 h_flex()
@@ -517,24 +529,13 @@ impl Desk {
             );
         }
         h_flex()
-            .h(px(36.))
-            .w_full()
-            .flex_none()
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .gap_1()
-            .px_2()
             .text_size(px(13.))
-            .border_b_1()
-            .border_color(rgb(LINE))
             .child(choose)
             .child(tabs)
-            .child(symbol(
-                "tab-open",
-                tr!("v3-open-manuscript"),
-                icon!("folder"),
-                false,
-                cx,
-                |s, w, cx| s.choose_manuscript(false, w, cx),
-            ))
             .child(self.new_menu(false, "new-tab", cx))
             .into_any_element()
     }
@@ -574,4 +575,59 @@ mod tests {
         assert!(!layout.activity.horizontal);
         assert_eq!(layout.fit(1200.), (200., 240.));
     }
+}
+
+fn file_caption(path: &str) -> String {
+    let leaf = fuzukue_v3::leaf(path);
+    if leaf == "main.yu" {
+        if let Some(folder) = path.rsplit('/').nth(1).filter(|s| !s.is_empty()) {
+            return format!("{folder} / {leaf}");
+        }
+    }
+    leaf.to_owned()
+}
+
+fn manuscript_title(header: &str) -> Option<String> {
+    let mut body = false;
+    let mut volume = "";
+    for line in header.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        if !body {
+            if let Some(key) = line.strip_prefix("// nav-volume:") {
+                volume = key.trim();
+            }
+            body = line == "...";
+        } else if let Some(name) = line
+            .strip_prefix(r"\title:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(if volume.is_empty() || name.starts_with(volume) {
+                name.to_owned()
+            } else {
+                format!("{volume}　{name}")
+            });
+        } else if line.starts_with('#') || line.starts_with(r"\slide[") {
+            break;
+        }
+    }
+    None
+}
+
+#[test]
+fn named_tabs_disambiguate_main_yu() {
+    assert_eq!(
+        manuscript_title("// nav-volume: Sample\n...\n\\title: 例題\n").as_deref(),
+        Some("Sample　例題")
+    );
+    assert_eq!(
+        manuscript_title("...\r\n\\title: A\r\n").as_deref(),
+        Some("A")
+    );
+    assert_eq!(
+        manuscript_title("// \\title: note\n...\n# start\n\\title: example"),
+        None
+    );
+    assert_eq!(file_caption("test/abc/main.yu"), "abc / main.yu");
+    assert_eq!(file_caption("test/chapter.yu"), "chapter.yu");
 }

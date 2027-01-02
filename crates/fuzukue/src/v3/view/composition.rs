@@ -52,21 +52,6 @@ fn choices(
 }
 
 impl Desk {
-    pub(super) fn composition_button(&self, cx: &Cx) -> AnyElement {
-        btn(
-            "document-settings",
-            tr!("v3-compose-settings"),
-            self.composition_open,
-            cx,
-            |s, w, cx| {
-                if !w.has_marked_text(cx) && s.can_insert(cx) {
-                    s.composition_open = !s.composition_open;
-                    s.insert_open = false;
-                }
-            },
-        )
-    }
-
     fn change_composition(&mut self, key: &str, value: &str, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || !self.can_insert(cx) || !self.composition_open {
             return;
@@ -125,7 +110,7 @@ impl Desk {
         let header = preamble(self.source.read(cx).text());
         let doc = header.as_deref().and_then(Document::read);
         let row = || h_flex().w_full().gap_2().flex_wrap().items_center();
-        let mut first = row();
+        let mut first = row().child(self.italic_option(cx));
         let mut second = row();
         if let Some(doc) = &doc {
             if doc.kind != Kind::Japanese {
