@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/ae5b5c0bda5f64a4c965020cff7d35259b3d7924) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/ee22a491b4131a7e0917b9662d1ba2dadc9a7e17) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -43,7 +43,11 @@ TeX の段落が行内数式だけのとき、移行先では `\in_text[$ x_i $]
 
 根号の横棒は太さにかかわらず下端を根号に合わせる。jsclasses でも、添字に書いた `Big(bar)` や `bigg(paren.l)` は本文の数式サイズを基準にし、中の文字は添字のサイズを保つ。
 
-別行数式の高さと深さは、ページ上で合計を一度だけ丸めてから基準線の上下に分ける。標準の AMS 論文では高い数式どうしの最小間隔に 1 TeX pt（約 0.9963 bp）を使う。Computer Modern の分数では、分子・分母の位置と文字の寸法を合成してから箱の上端と下端を決める。行送りの検査では同じ式を繰り返し、最初と最後の基準線の間隔を原本、直接 PDF、再出力 TeX で比べる。
+別行数式の高さと深さは、ページ上で合計を一度だけ丸めてから基準線の上下に分ける。標準の AMS 論文では高い数式どうしの最小間隔に 1 TeX pt（約 0.9963 bp）を使う。
+
+Computer Modern を使う AMS 論文、標準の `article`、jsclasses の別行数式では、TeX のフォントメトリックから文字の高さと深さを 100 万分の 1 em 単位で読み込む。横に並んだ根号や分数は、最も高い上端と最も深い下端を独立に選ぶ。総和記号の上下限では添字用の書体と実際のサイズ比を使う。横の空きだけを詰めて 1 行に収める場合も、元の上下の寸法を保つ。
+
+行送りの検査では AMS の 8・10・12 pt で同じ式を繰り返し、最初と最後の基準線の間隔を原本、直接 PDF、再出力 TeX で比べる。
 
 `TEX_SYMBOLS=/path/to/FuzukueSymbols-Regular.otf python3 -B tools/tex-layout/test_ams_symbols.py` で、サイズ別の字形の輪郭と横幅を TeX Live の元フォントと照合できる。
 
