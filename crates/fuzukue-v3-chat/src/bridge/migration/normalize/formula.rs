@@ -1502,7 +1502,10 @@ impl Document {
                         || local
                         || cmd.bytes().all(|c| c.is_ascii_digit()))
                     && short.len() <= 4096
-                    && !short.contains(&format!("\\{cmd}"))
+                    // A definition like \def\w#1{\widehat{#1}} is not
+                    // recursive. Test the whole control word before
+                    // stripping the whitespace between TeX tokens.
+                    && !environments::replacement_commands(body).any(|name| name == cmd)
                     && !body.contains('$')
                     && ![r"\def", r"\newcommand", r"\if", r"\begin{document}"]
                         .iter()

@@ -2078,8 +2078,21 @@ impl Japanese {
 
     /// Keep the public span representation. The old renderer ignores layout
     /// annotations, and still renders the ordinary page, headings and rule.
+    #[cfg(test)]
     pub fn writer(&self, map: &serde_json::Value) -> String {
+        self.writer_for(map, false)
+    }
+
+    pub(super) fn writer_for(&self, map: &serde_json::Value, kernel_accents: bool) -> String {
         let mut args = self.args.clone();
+        if kernel_accents
+            && matches!(
+                self.writer.as_str(),
+                "article" | "jsarticle" | "jsbook" | "jsreport"
+            )
+        {
+            args.push("amsfonts=false".into());
+        }
         if self.document_equations
             && map["items"]
                 .as_array()

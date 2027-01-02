@@ -3,6 +3,7 @@
 use super::{finish::Change, group, jsclasses::Dimensions, option};
 use serde_json::Value;
 
+mod accents;
 mod ams;
 pub(super) use ams::optical;
 
@@ -19,6 +20,7 @@ pub(super) struct Layout {
     pub(super) theme: Option<super::theme::Theme>,
     grid: Option<ArticleGrid>,
     pub(super) ams: Option<String>,
+    kernel_accents: [bool; 2],
     pub(super) ams_ptex: bool,
     pub(super) slides_ptex: bool,
     pub(super) document_equations: bool,
@@ -597,8 +599,18 @@ impl Layout {
                 .and_then(|(_, rest)| group(super::skip_option(rest)))
                 .is_some_and(|(name, _)| name == "article")
             && !super::numbering::by_section(preamble);
+        let kernel_accents = if (ams.is_some() || js.is_some())
+            && [preamble, body]
+                .iter()
+                .any(|s| s.contains(r"\widehat") || s.contains(r"\widetilde"))
+        {
+            accents::kernel(preamble, ams.is_some())
+        } else {
+            [false; 2]
+        };
         Self {
             ams,
+            kernel_accents,
             ams_ptex,
             slides_ptex,
             link_colors: super::hyperref::colors(preamble),
@@ -746,13 +758,19 @@ impl Layout {
         changes: &mut Vec<Change>,
         helper: &mut String,
     ) {
+        let kernel = accents::used(self.kernel_accents, old, map);
         if let Some(ams) = &self.ams {
+            let writer = if kernel {
+                ams.replace("manuscript::get()", "amsfonts=false, manuscript::get()")
+            } else {
+                ams.clone()
+            };
             for (pattern, insert) in [
                 (
                     "use std::mark::article::*",
                     "use std::mark::ams::article::*".to_owned(),
                 ),
-                ("article(manuscript::get())", ams.clone()),
+                ("article(manuscript::get())", writer),
             ] {
                 if let Some(start) = old.find(pattern) {
                     changes.push(Change {
@@ -768,7 +786,7 @@ impl Layout {
                     "use std::mark::article::*",
                     "use std::mark::js::*".to_owned(),
                 ),
-                ("article(manuscript::get())", js.writer(map)),
+                ("article(manuscript::get())", js.writer_for(map, kernel)),
             ] {
                 if let Some(start) = old.find(pattern) {
                     changes.push(Change {

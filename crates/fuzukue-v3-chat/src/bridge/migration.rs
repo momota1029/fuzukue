@@ -5834,6 +5834,32 @@ Outside the group.
     }
 
     #[test]
+    fn wide_accents_follow_used_definitions_and_the_source_font() -> Result<()> {
+        let input = r"\documentclass{article}
+\usepackage{amsmath}
+\def\w#1{\widehat{#1}}
+\newcommand{\wt}[1]{\widetilde{#1}}
+\begin{document}
+$\w{ABC}$ and $\wt{XYZ}$.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "article(amsfonts=false, manuscript::get())",
+                "widehat(A B C)",
+                r"widetilde(\arg;)",
+            ],
+        )?;
+        let unused = r"\documentclass{article}
+\newcommand{\wt}[1]{\widetilde{#1}}
+\begin{document}
+Only $x$.
+\end{document}
+$\widehat{ABC}$";
+        verify_layout_fixture(unused, &["article(manuscript::get())"])
+    }
+
+    #[test]
     fn trailing_blank_after_exported_display_does_not_start_a_paragraph() -> Result<()> {
         for class in ["amsart", "article", "jsarticle"] {
             let source = format!(

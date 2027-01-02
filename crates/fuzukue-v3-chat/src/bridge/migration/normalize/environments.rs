@@ -203,6 +203,28 @@ Finish.\end{proof} Next.";
     assert!(proof_parts(r"\begin{proof}x\end{proof}").is_none());
 }
 
+// Replacement text has already had its comments removed. Look inside
+// groups, but keep control words and control symbols (including \\) whole.
+pub(super) fn replacement_commands(mut body: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let (name, rest) = command(&body[body.find('\\')?..])?;
+        body = rest;
+        Some(name)
+    })
+}
+
+#[test]
+fn replacement_commands_distinguish_prefixes_and_escaped_backslashes() {
+    let body = strip_comments(
+        r"\widehatExtra{\\widetilde}% \widehat
+{\widetilde{#1}}\w x",
+    );
+    assert_eq!(
+        replacement_commands(&body).collect::<Vec<_>>(),
+        [r"widehatExtra", r"\", "widetilde", "w"]
+    );
+}
+
 impl Document {
     pub(super) fn register<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
         match cmd {
@@ -237,8 +259,16 @@ impl Document {
                 self.named_values.remove(key);
                 self.aliases.remove(key);
                 self.defaults.remove(key);
-                self.macros
-                    .insert(key.into(), (count, strip_comments(body)));
+                // Unlike a unary \newcommand, a primitive definition has
+                // no corresponding function in the generated manuscript.
+                let body = strip_comments(body);
+                if count == 1
+                    && replacement_commands(&body)
+                        .any(|name| matches!(name, "widehat" | "widetilde"))
+                {
+                    self.inline_definitions.insert(key.into());
+                }
+                self.macros.insert(key.into(), (count, body));
                 Some(tail)
             }
             "newif" => {
