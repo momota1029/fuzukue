@@ -52,7 +52,7 @@ impl Deck {
                 }
                 let cap = match w.heads[k].as_str() {
                     "bar" => {
-                        self.warn("抑制端はダイヤで代用");
+                        self.warn(tr!("deck-diamond"));
                         "diamond"
                     }
                     "arrow" => "triangle",
@@ -61,7 +61,7 @@ impl Deck {
                 heads += &format!(r#"<a:{} type="{cap}"/>"#, ["headEnd", "tailEnd"][k])
             }
             out.parts += &format!(
-                r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="{id}" name="線 {id}"/><p:cNvCxnSpPr>{refs}</p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipH="{}" flipV="{}">{}</a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>{}</p:spPr></p:cxnSp>"#,
+                r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="{id}" name="Line {id}"/><p:cNvCxnSpPr>{refs}</p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipH="{}" flipV="{}">{}</a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>{}</p:spPr></p:cxnSp>"#,
                 (a.0 > b.0) as u8,
                 (a.1 > b.1) as u8,
                 coords(r),
@@ -92,7 +92,7 @@ impl Deck {
                     let content =
                         Content::parse(s, &format!("{open}{}{close}", &s[c.text.clone()]));
                     if content.unknown || content.math {
-                        self.warn("表内の数式・特殊書式は文字に変換")
+                        self.warn(tr!("deck-table-format-loss"))
                     }
                     // Native table row heights are minimums. Override the host's
                     // paragraph defaults, including for empty merged cells.
@@ -126,7 +126,7 @@ impl Deck {
                 data += "</a:tr>"
             }
             out.parts += &format!(
-                r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="表 {id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{grid}</a:tblGrid>{data}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+                r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="Table {id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{grid}</a:tblGrid>{data}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
                 coords(o.rect)
             );
             self.tables += 1;
@@ -141,7 +141,7 @@ impl Deck {
             let (a, b) = figures::wrap(p);
             let content = Content::parse(s, &format!("{a}{}{b}", o.content(s)));
             if content.unknown {
-                self.warn("図形内に変換できない書式あり")
+                self.warn(tr!("deck-shape-style-loss"))
             }
             let (anchor, alignment, tx) = if f.shape.is_empty() {
                 ("t", "left", " txBox=\"1\"")
@@ -149,7 +149,7 @@ impl Deck {
                 ("ctr", "center", "")
             };
             let para = self.runs(out, &content.runs, alignment);
-            let name = esc(o.name().unwrap_or("図形"));
+            let name = esc(o.name().unwrap_or(tr!("deck-shape")));
             out.parts += &format!(
                 r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr{tx}/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:prstGeom prst="{geom}"><a:avLst/></a:prstGeom>{}{}</p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="{anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>{para}</p:txBody></p:sp>"#,
                 trans(o.rect, 0),

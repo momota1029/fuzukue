@@ -158,6 +158,29 @@ pub struct Object {
     meta: Meta,
     pub ink: Option<BoxPt>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectKind {
+    Connector,
+    Table,
+    Picture,
+    Shape,
+    Math,
+    Text,
+}
+
+impl ObjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connector => tr!("deck-connector"),
+            Self::Table => tr!("deck-table"),
+            Self::Picture => tr!("deck-picture-format"),
+            Self::Shape => tr!("deck-shape-format"),
+            Self::Math => tr!("deck-math"),
+            Self::Text => tr!("deck-text-format"),
+        }
+    }
+}
+
 impl Object {
     fn parse(s: &str, call: Span, rect: BoxPt) -> Option<Self> {
         let raw = s.get(call.clone())?;
@@ -246,31 +269,31 @@ impl Object {
     pub fn sizing(&self) -> u64 {
         self.meta.sizing
     }
-    pub fn kind(&self, s: &str) -> &'static str {
+    pub fn kind(&self, s: &str) -> ObjectKind {
         if self.wire().is_some() {
-            return "接続線";
+            return ObjectKind::Connector;
         }
         if self.grid().is_some() {
-            return "テーブル";
+            return ObjectKind::Table;
         }
         if self.fig.as_ref().is_some_and(|f| {
             !f.shape.is_empty() || f.paint.fill.is_some() || f.paint.stroke.is_some()
         }) {
-            return "図形の書式";
+            return ObjectKind::Shape;
         }
         let b = self.content(s);
         if self.meta.ends != [0, 0] || simple_arrow(b) {
-            "接続線"
+            ObjectKind::Connector
         } else if b.starts_with("\\image(") {
-            "図の書式"
+            ObjectKind::Picture
         } else if b.starts_with("\\drawing(") {
-            "図形の書式"
+            ObjectKind::Shape
         } else if Content::parse(s, b).cells.len() > 1 {
-            "テーブル"
+            ObjectKind::Table
         } else if b.trim().starts_with('$') {
-            "数式"
+            ObjectKind::Math
         } else {
-            "文字の書式"
+            ObjectKind::Text
         }
     }
     pub fn angle(&self) -> i32 {

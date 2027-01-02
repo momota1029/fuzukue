@@ -88,7 +88,11 @@ fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, Strin
         Item::Formula => "$ x = a + b $".to_owned(),
         Item::Table => {
             (start, out) = import_prefix(source, at, nl, PRINT);
-            r"\size(16)[\inline_box(width=75.0)[項目]\inline_box(width=75.0)[値]]".to_owned()
+            format!(
+                r"\size(16)[\inline_box(width=75.0)[{}]\inline_box(width=75.0)[{}]]",
+                tr!("deck-item"),
+                tr!("deck-column-value")
+            )
         }
         Item::Rect | Item::Circle | Item::Line => {
             (start, out) = import_prefix(source, at, nl, DRAWING);
@@ -250,7 +254,10 @@ impl Desk {
                 Item::Text => self.apply_figure(
                     body.edit(
                         &source,
-                        r#"\drawing(18000, 4200, { text_at(pt(9000, 2100), "テキスト枠") })"#,
+                        &format!(
+                            r#"\drawing(18000, 4200, {{ text_at(pt(9000, 2100), "{}") }})"#,
+                            tr!("deck-text-box")
+                        ),
                         DRAWING,
                     ),
                     w,
@@ -259,7 +266,11 @@ impl Desk {
                 Item::Table => self.apply_figure(
                     body.edit(
                         &source,
-                        r"\inline_box(width=90.0)[項目]\inline_box(width=90.0)[値]",
+                        &format!(
+                            r"\inline_box(width=90.0)[{}]\inline_box(width=90.0)[{}]",
+                            tr!("deck-item"),
+                            tr!("deck-column-value")
+                        ),
                         PRINT,
                     ),
                     w,

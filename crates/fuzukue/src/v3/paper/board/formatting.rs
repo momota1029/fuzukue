@@ -18,17 +18,19 @@ pub const COLORS: [(&str, u32); 12] = [
 ];
 pub const UP: u32 = 0xc00000;
 pub const DOWN: u32 = 0x0070c0;
-pub const ROLES: [(&str, i32, u32, bool); 9] = [
-    ("タイトル", 30, 0x173755, true),
-    ("結論", 26, 0x006666, true),
-    ("要点", 22, 0x006666, true),
-    ("見出し", 20, 0x173755, true),
-    ("項目", 18, 0x173755, true),
-    ("本文", 17, 0x232f3a, false),
-    ("数値", 16, 0x232f3a, false),
-    ("補足", 13, 0x595959, false),
-    ("出典", 11, 0x595959, false),
-];
+pub fn roles() -> [(&'static str, i32, u32, bool); 9] {
+    [
+        (tr!("deck-title"), 30, 0x173755, true),
+        (tr!("deck-conclusion"), 26, 0x006666, true),
+        (tr!("deck-point"), 22, 0x006666, true),
+        (tr!("deck-heading"), 20, 0x173755, true),
+        (tr!("deck-item"), 18, 0x173755, true),
+        (tr!("deck-body"), 17, 0x232f3a, false),
+        (tr!("deck-value"), 16, 0x232f3a, false),
+        (tr!("deck-extra"), 13, 0x595959, false),
+        (tr!("deck-source"), 11, 0x595959, false),
+    ]
+}
 pub fn components(c: u32) -> String {
     format!("{},{},{}", c >> 16, (c >> 8) & 255, c & 255)
 }
@@ -69,11 +71,11 @@ impl Face {
     }
     pub fn family(&self) -> &'static str {
         if self.bold {
-            "ゴシック太字"
+            tr!("deck-sans-bold")
         } else if self.sans {
-            "ゴシック"
+            tr!("deck-sans")
         } else {
-            "明朝"
+            tr!("deck-serif")
         }
     }
 }
@@ -301,7 +303,7 @@ pub enum Change {
 fn apply_tag(s: &str, raw: &str, op: Change, width: i32) -> Option<String> {
     use Change::*;
     if let Role(i) = op {
-        let (_, pt, c, b) = *ROLES.get(i)?;
+        let (_, pt, c, b) = *roles().get(i)?;
         let clean = apply_tag(s, raw, Clear, width)?;
         let body = if b {
             format!("\\strong[{clean}]")
@@ -557,13 +559,13 @@ pub fn resize_column(s: &str, all: &[Object], i: usize, k: usize, delta: i32) ->
 
 pub fn layout(s: &str, slide: &Slide, id: usize, (w, h): (f32, f32)) -> Option<Patch> {
     let names = [
-        "タイトル",
-        "タイトルと本文",
-        "比較",
-        "作用機序",
-        "DEG 照合",
-        "考察",
-        "原著紹介",
+        tr!("deck-title"),
+        tr!("deck-title-body"),
+        tr!("deck-compare"),
+        tr!("deck-mechanism"),
+        tr!("deck-deg"),
+        tr!("deck-discussion"),
+        tr!("deck-article"),
         "",
     ];
     let prev = &s[slide.title.clone()];
@@ -596,38 +598,46 @@ pub fn layout(s: &str, slide: &Slide, id: usize, (w, h): (f32, f32)) -> Option<P
             (y as f32 * h / 405.) as i32,
             (width as f32 * w / 720.) as i32,
         );
-        let height = ROLES[style].1 + 10;
+        let height = roles()[style].1 + 10;
         body+=&format!("{n}{margin}\\{box_name}(x={x}, y={y}, width={width}, height={height}, wrap=false){{{v}}}{n}");
         Some(())
     };
     match id {
         0 => {
-            panel(32, 150, 650, 1, "発表の題目")?;
-            panel(32, 235, 650, 5, "所属・発表者")?;
+            panel(32, 150, 650, 1, tr!("deck-talk-title"))?;
+            panel(32, 235, 650, 5, tr!("deck-speaker"))?;
         }
         1 => {
-            panel(32, 101, 650, 3, "見出し")?;
-            panel(32, 165, 650, 5, "本文")?;
+            panel(32, 101, 650, 3, tr!("deck-heading"))?;
+            panel(32, 165, 650, 5, tr!("deck-body"))?;
         }
         2 => {
-            for (x, t) in [(32, "条件 A"), (380, "条件 B")] {
+            for (x, t) in [
+                (32, tr!("deck-condition-a")),
+                (380, tr!("deck-condition-b")),
+            ] {
                 panel(x, 98, 300, 3, t)?;
-                panel(x, 158, 300, 5, "結果")?;
+                panel(x, 158, 300, 5, tr!("deck-result"))?;
             }
         }
         3 | 6 => {
-            panel(32, 110, 225, 3, "図を挿入")?;
-            panel(286, 106, 395, 2, "要点")?;
-            panel(286, 170, 395, 5, "説明")?;
-            panel(32, 305, 650, 3, "解釈")?;
-            panel(32, 362, 650, 8, "出典")?;
+            panel(32, 110, 225, 3, tr!("deck-insert-image"))?;
+            panel(286, 106, 395, 2, tr!("deck-point"))?;
+            panel(286, 170, 395, 5, tr!("deck-description"))?;
+            panel(32, 305, 650, 3, tr!("deck-interpretation"))?;
+            panel(32, 362, 650, 8, tr!("deck-source"))?;
         }
         4 => {
-            panel(32, 84, 650, 5, "条件と対照群")?;
+            panel(32, 84, 650, 5, tr!("deck-controls"))?;
             for (i, labels) in [
-                ["遺伝子", "予想", "$ \"log\"_2 \"FC\" $", "padj"],
-                ["項目 A", "—", "—", "—"],
-                ["項目 B", "—", "—", "—"],
+                [
+                    tr!("deck-gene"),
+                    tr!("deck-prediction"),
+                    "$ \"log\"_2 \"FC\" $",
+                    "padj",
+                ],
+                [tr!("deck-item-a"), "—", "—", "—"],
+                [tr!("deck-item-b"), "—", "—", "—"],
             ]
             .iter()
             .enumerate()
@@ -638,15 +648,18 @@ pub fn layout(s: &str, slide: &Slide, id: usize, (w, h): (f32, f32)) -> Option<P
                     .collect::<String>();
                 panel(32, 143 + 35 * i as i32, 656, if i == 0 { 4 } else { 6 }, &b)?;
             }
-            panel(32, 330, 650, 7, "— は未入力")?;
+            panel(32, 330, 650, 7, tr!("deck-blank-dash"))?;
         }
         5 => {
-            panel(32, 90, 652, 1, "結論")?;
-            for (x, t) in [(32, "観察"), (350, "解釈")] {
+            panel(32, 90, 652, 1, tr!("deck-conclusion"))?;
+            for (x, t) in [
+                (32, tr!("deck-observation")),
+                (350, tr!("deck-interpretation")),
+            ] {
                 panel(x, 164, 304, 3, t)?;
-                panel(x, 222, 304, 5, "説明")?;
+                panel(x, 222, 304, 5, tr!("deck-description"))?;
             }
-            panel(32, 362, 650, 8, "出典")?;
+            panel(32, 362, 650, 8, tr!("deck-source"))?;
         }
         _ => {
             let mut num = 1;

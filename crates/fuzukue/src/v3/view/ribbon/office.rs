@@ -11,14 +11,14 @@ fn save(path: PathBuf, data: &[u8]) -> Result<String> {
     ensure!(
         path.extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("pptx")),
-        "拡張子は .pptx を指定してね。"
+        tr!("deck-extension")
     );
-    let mut f = tempfile::NamedTempFile::new_in(path.parent().context("保存場所がありません")?)?;
+    let mut f =
+        tempfile::NamedTempFile::new_in(path.parent().context(tr!("deck-missing-folder"))?)?;
     f.write_all(data)?;
     f.flush()?;
-    f.persist_noclobber(&path)
-        .context("同じ名前のファイルは上書きできません")?;
-    Ok(format!("PowerPoint に書き出しました　{}", path.display()))
+    f.persist_noclobber(&path).context(tr!("deck-exists"))?;
+    Ok(tr!("deck-exported", path = path.display()))
 }
 impl Desk {
     pub(super) fn powerpoint(&mut self, import: bool, w: &mut Window, cx: &mut Cx) {
@@ -30,7 +30,7 @@ impl Desk {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("PPTX を選ぶ".into()),
+                prompt: Some(tr!("deck-choose-pptx").into()),
             });
             self.exporting = true;
             cx.spawn_in(w, async move |desk, cx| {
@@ -43,7 +43,7 @@ impl Desk {
                             files: false,
                             directories: true,
                             multiple: false,
-                            prompt: Some("新しい原稿フォルダの保存先".into()),
+                            prompt: Some(tr!("deck-import-folder").into()),
                         })
                     })?;
                     let Some(dir) = dest.await??.and_then(|v| v.into_iter().next()) else {
@@ -54,7 +54,8 @@ impl Desk {
                 .await;
                 let _ = desk.update(cx, |s, cx| {
                     s.exporting = false;
-                    s.status = result.unwrap_or_else(|e| format!("読み込みを中止　{e:#}"));
+                    s.status = result
+                        .unwrap_or_else(|e| tr!("deck-import-error", error = format!("{e:#}")));
                     cx.notify()
                 });
             })
@@ -62,11 +63,11 @@ impl Desk {
             return;
         }
         let Some((source, slides)) = self.paper.read(cx).slide_data(cx) else {
-            self.status = "組版後にスライドを選んでね。".into();
+            self.status = tr!("deck-select-after-layout").into();
             return;
         };
         if self.remote || slides.is_empty() || !self.conflicts.is_empty() {
-            self.status = "ローカル原稿で競合を解決してから書き出してね。".into();
+            self.status = tr!("deck-resolve").into();
             return;
         }
         let mut render = Renderer::new(self.config.endpoint.connection());
@@ -84,7 +85,7 @@ impl Desk {
         let name = self.file.clone();
         let include = self.navigator.ribbon.notes_export;
         self.exporting = true;
-        self.status = "PowerPoint 互換性を確認中…".into();
+        self.status = tr!("deck-checking").into();
         cx.spawn_in(w, async move |desk, cx| {
             let data = smol::unblock(move || -> Result<_> {
                 let mut deck = office::Deck::new(&source, &slides, size);
@@ -93,16 +94,16 @@ impl Desk {
                     let page = render.draw(&draw)?;
                     deck.add_page(&page, slide, include)?;
                 }
-                let title = format!(
-                    "{}枚　文字枠 {}　表 {}　接続線 {}",
-                    slides.len(),
-                    deck.texts,
-                    deck.tables,
-                    deck.wires
+                let title = tr!(
+                    "deck-summary",
+                    slides = slides.len(),
+                    texts = deck.texts,
+                    tables = deck.tables,
+                    wires = deck.wires
                 );
                 let mut issues = deck.warnings.iter().take(10).cloned().collect::<Vec<_>>();
                 if deck.warnings.len() > 10 {
-                    issues.push(format!("ほか {} 件", deck.warnings.len() - 10))
+                    issues.push(tr!("deck-more", count = deck.warnings.len() - 10))
                 }
                 Ok((source, title, issues, deck.build()?))
             })
@@ -112,7 +113,7 @@ impl Desk {
                 let (source, title, issues, bytes) = match data {
                     Ok(d) => d,
                     Err(e) => {
-                        s.status = format!("書き出しを中止　{e:#}");
+                        s.status = tr!("deck-export-error", error = format!("{e:#}"));
                         cx.notify();
                         return;
                     }
@@ -121,7 +122,7 @@ impl Desk {
                     || text(&s.source, cx) != source.as_ref()
                     || w.has_active_dialog(cx)
                 {
-                    s.status = "原稿か操作が変わったため、もう一度書き出してね。".into();
+                    s.status = tr!("deck-retry-export").into();
                     cx.notify();
                     return;
                 }
@@ -133,13 +134,11 @@ impl Desk {
                         .gap_2()
                         .child(label(&title).font_semibold())
                         .child(label(if include {
-                            "発表者ノートを含む"
+                            tr!("deck-notes-included")
                         } else {
-                            "発表者ノートを含めない"
+                            tr!("deck-notes-excluded")
                         }))
-                        .child(label(
-                            "日本語の書体や折り返しは PowerPoint で再確認してね。",
-                        ));
+                        .child(label(tr!("deck-check-fonts")));
                     for msg in &issues {
                         col = col.child(label(msg))
                     }
@@ -147,7 +146,7 @@ impl Desk {
                     let bytes = bytes.clone();
                     let source = source.clone();
                     let name = name.clone();
-                    d.title("PowerPoint 互換性チェック")
+                    d.title(tr!("deck-compatibility"))
                         .w((w.viewport_size().width - px(40.)).min(px(580.)))
                         .child(
                             col.child(
@@ -159,7 +158,7 @@ impl Desk {
                                             .id("office-cancel")
                                             .p_2()
                                             .cursor_pointer()
-                                            .child("戻る")
+                                            .child(tr!("deck-return"))
                                             .on_click(|_, w, cx| w.close_dialog(cx)),
                                     )
                                     .child(
@@ -170,7 +169,7 @@ impl Desk {
                                             .rounded_md()
                                             .text_color(rgb(PAPER))
                                             .cursor_pointer()
-                                            .child("保存先を選ぶ")
+                                            .child(tr!("deck-choose-destination"))
                                             .on_click(move |_, w, cx| {
                                                 w.close_dialog(cx);
                                                 let _ = owner.update(cx, |s, cx| {
@@ -201,7 +200,10 @@ impl Desk {
                                                         let _ = desk.update(cx, |s, cx| {
                                                             s.exporting = false;
                                                             s.status = res.unwrap_or_else(|e| {
-                                                                format!("書き出しを中止　{e:#}")
+                                                                tr!(
+                                                                    "deck-export-error",
+                                                                    error = format!("{e:#}")
+                                                                )
                                                             });
                                                             cx.notify()
                                                         });

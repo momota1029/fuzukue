@@ -173,9 +173,16 @@ impl Desk {
                             m = m.item(fmt.item(name, move |s, w, cx| s.replay_edit(redo, w, cx)));
                         }
                         m = m.separator();
-                        for (i, name) in ["太字", "下線", "取消線", "数式", "本文", "見出し"]
-                            .into_iter()
-                            .enumerate()
+                        for (i, name) in [
+                            tr!("deck-bold"),
+                            tr!("deck-underline"),
+                            tr!("deck-strike"),
+                            tr!("deck-math"),
+                            tr!("deck-body"),
+                            tr!("deck-heading"),
+                        ]
+                        .into_iter()
+                        .enumerate()
                         {
                             m = m.item(fmt.item(name, move |s, w, cx| {
                                 s.paper.update(cx, |p, cx| p.format_button(i, w, cx))
@@ -184,8 +191,8 @@ impl Desk {
                         if local {
                             m = m
                                 .separator()
-                                .item(fmt.item("一枚にまとめる", Self::attach_slide))
-                                .item(fmt.item("共用スライドを表示", Self::show_linked_slides));
+                                .item(fmt.item(tr!("deck-make-slide"), Self::attach_slide))
+                                .item(fmt.item(tr!("deck-show-shared"), Self::show_linked_slides));
                         }
                         m
                     });

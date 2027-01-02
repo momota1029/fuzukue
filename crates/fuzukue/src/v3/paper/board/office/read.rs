@@ -5,8 +5,8 @@ use std::{collections::HashMap, fs, io::Read, path::Path};
 type Parts = HashMap<String, Vec<u8>>;
 type N<'a> = Node<'a, 'a>;
 fn xml<'a>(files: &'a Parts, path: &str) -> Result<Document<'a>> {
-    let v = files.get(path).context("参照先の XML がありません")?;
-    ensure!(v.len() <= 8 * 1024 * 1024, "大きすぎる XML");
+    let v = files.get(path).context(tr!("deck-missing-xml"))?;
+    ensure!(v.len() <= 8 * 1024 * 1024, tr!("deck-large-xml"));
     Ok(Document::parse_with_options(
         std::str::from_utf8(v)?,
         roxmltree::ParsingOptions {
@@ -113,7 +113,10 @@ fn markup(
                     tag("strong")
                 } else if el(pr, "ea")
                     .and_then(|n| n.attribute("typeface"))
-                    .is_some_and(|v| v.contains("Gothic") || v.contains("ゴシック"))
+                    .is_some_and(|v| {
+                        v.contains("Gothic")
+                            || v.contains(fuzukue_i18n::Locale::JAPANESE.text("deck-sans"))
+                    })
                 {
                     tag("sans_serif")
                 }
@@ -351,15 +354,15 @@ fn unpack(path: &Path) -> Result<Parts> {
     ensure!(
         path.extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("pptx")),
-        ".pptx を選んでね。"
+        tr!("deck-pptx-only")
     );
     let f = fs::File::open(path)?;
     ensure!(
         f.metadata()?.len() <= 96 * 1024 * 1024,
-        "96 MB 以下のファイルを選んでね。"
+        tr!("deck-file-limit")
     );
     let mut zip = zip::ZipArchive::new(f)?;
-    ensure!(zip.len() <= 4096, "ファイル数の上限を超えています");
+    ensure!(zip.len() <= 4096, tr!("deck-too-many-files"));
     let mut left = 160u64 * 1024 * 1024;
     let mut files = Parts::new();
     for i in 0..zip.len() {
@@ -374,15 +377,15 @@ fn unpack(path: &Path) -> Result<Parts> {
         }
         ensure!(
             f.enclosed_name().is_some() && f.size() <= left && f.size() <= 32 * 1024 * 1024,
-            "無効なパーツ"
+            tr!("deck-bad-part")
         );
         let mut v = vec![];
         f.take(left.min(32 * 1024 * 1024) + 1).read_to_end(&mut v)?;
-        ensure!(v.len() <= 32 * 1024 * 1024, "パーツが大きすぎます");
+        ensure!(v.len() <= 32 * 1024 * 1024, tr!("deck-large-part"));
         left = left
             .checked_sub(v.len() as u64)
-            .context("展開サイズの上限")?;
-        ensure!(files.insert(name, v).is_none(), "パーツ名の重複")
+            .context(tr!("deck-unpacked-limit"))?;
+        ensure!(files.insert(name, v).is_none(), tr!("deck-duplicate-part"))
     }
     Ok(files)
 }
@@ -391,10 +394,10 @@ pub fn import_file(path: &Path, parent: &Path) -> Result<String> {
     let path = "ppt/presentation.xml";
     let doc = xml(&files, path)?;
     let rel = rels(&files, path)?;
-    let dim = el(doc.root(), "sldSz").context("スライド寸法なし")?;
-    let w = num(dim, "cx").context("幅なし")?;
-    let h = num(dim, "cy").context("高さなし")?;
-    ensure!(w > 0 && h > 0, "スライド寸法が不正です");
+    let dim = el(doc.root(), "sldSz").context(tr!("deck-no-size"))?;
+    let w = num(dim, "cx").context(tr!("deck-no-width"))?;
+    let h = num(dim, "cy").context(tr!("deck-no-height"))?;
+    ensure!(w > 0 && h > 0, tr!("deck-bad-size"));
     let scale = (9144000. / w as f64).min(5143500. / h as f64);
     let mut palette: HashMap<_, _> = COLORS.map(|(k, c)| (k.to_owned(), c)).into_iter().collect();
     if let Ok(theme) = xml(&files, "ppt/theme/theme1.xml") {
@@ -410,12 +413,12 @@ pub fn import_file(path: &Path, parent: &Path) -> Result<String> {
     }
     let mut order = Vec::new();
     for p in doc.descendants().filter(|v| v.has_tag_name("sldId")) {
-        let key = attr(p, "id").context("スライド ID なし")?;
-        order.push(rel.get(key).context("スライドの対応なし")?.clone())
+        let key = attr(p, "id").context(tr!("deck-id-missing"))?;
+        order.push(rel.get(key).context(tr!("deck-unlinked"))?.clone())
     }
     ensure!(
         !order.is_empty() && order.len() <= 300,
-        "1～300 枚の資料を選んでね。"
+        tr!("deck-slide-limit")
     );
     let index = order
         .iter()
@@ -431,7 +434,7 @@ pub fn import_file(path: &Path, parent: &Path) -> Result<String> {
     for (i, key) in order.iter().enumerate() {
         let page = xml(&files, key)?;
         let links = rels(&files, key)?;
-        let tree = el(page.root(), "spTree").context("図形一覧なし")?;
+        let tree = el(page.root(), "spTree").context(tr!("deck-no-tree"))?;
         let placeholders = links
             .values()
             .find(|v| v.starts_with("ppt/slideLayouts/"))
@@ -722,7 +725,7 @@ pub fn import_file(path: &Path, parent: &Path) -> Result<String> {
                 "\\place({name}x={}, y={}, width={}, height={}, wrap=false{drawing}){{{t}}}\n\n",
                 r.x, r.y, r.w, r.h
             );
-            ensure!(body.len() <= 1024 * 1024, "スライドが大きすぎます");
+            ensure!(body.len() <= 1024 * 1024, tr!("deck-slide-large"));
         }
         for (ends, pts, style) in wires {
             let [a, b] = [0, 1].map(|k| {
@@ -752,13 +755,14 @@ pub fn import_file(path: &Path, parent: &Path) -> Result<String> {
             body += "// fz-transition fade\n"
         }
         out += &format!("// slide: page-{}\n\\slide[{title}]{{\n{body}}}\n\n", i + 1);
-        ensure!(out.len() < 1024 * 1024, "変換後の原稿が 1 MB を超えました");
+        ensure!(out.len() < 1024 * 1024, tr!("deck-output-limit"));
     }
     fs::write(temp.path().join("main.yu"), out)?;
-    Ok(format!(
-        "{}枚を別稿に変換。省略 {lost}件。書体・改行・図形は要確認　{}",
-        order.len(),
-        temp.keep().join("main.yu").display()
+    Ok(tr!(
+        "deck-imported",
+        slides = order.len(),
+        lost = lost,
+        path = temp.keep().join("main.yu").display()
     ))
 }
 

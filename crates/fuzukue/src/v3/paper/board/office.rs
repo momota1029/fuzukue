@@ -41,7 +41,7 @@ fn theme() -> String {
         .join("");
     let effects = "<a:effectStyle><a:effectLst/></a:effectStyle>".repeat(3);
     format!(
-        r#"<a:theme {NS} name="Fuzukue"><a:themeElements><a:clrScheme name="研究発表">{palette}</a:clrScheme><a:fontScheme name="研究発表">{faces}</a:fontScheme><a:fmtScheme name="研究発表"><a:fillStyleLst>{paints}</a:fillStyleLst><a:lnStyleLst>{pens}</a:lnStyleLst><a:effectStyleLst>{effects}</a:effectStyleLst><a:bgFillStyleLst>{paints}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
+        r#"<a:theme {NS} name="Fuzukue"><a:themeElements><a:clrScheme name="Fuzukue">{palette}</a:clrScheme><a:fontScheme name="Fuzukue">{faces}</a:fontScheme><a:fmtScheme name="Fuzukue"><a:fillStyleLst>{paints}</a:fillStyleLst><a:lnStyleLst>{pens}</a:lnStyleLst><a:effectStyleLst>{effects}</a:effectStyleLst><a:bgFillStyleLst>{paints}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
     )
 }
 #[derive(Default)]
@@ -82,8 +82,11 @@ fn coords(r: BoxPt) -> String {
 fn trans(r: BoxPt, angle: i32) -> String {
     format!(r#"<a:xfrm rot="{}">{}</a:xfrm>"#, angle * 60000, coords(r))
 }
+// The group owns ID 1. The title owns ID 2, followed by the slide objects.
+const TITLE_ID: usize = 2;
+
 fn shape(id: usize, name: &str, r: BoxPt, angle: i32, body: String, geometry: &str) -> String {
-    let is_title = name == "タイトル";
+    let is_title = id == TITLE_ID;
     let placeholder = if is_title {
         r#"<p:ph type="title"/>"#
     } else {
@@ -169,7 +172,7 @@ impl Deck {
                     };
                     hyperlink = format!(r#"<a:hlinkClick r:id="rId{id}"{action}/>"#)
                 } else {
-                    self.warn("変換できないリンク")
+                    self.warn(tr!("deck-unsupported-link"))
                 }
             }
             let (latin, ea) = if f.sans || f.bold {
@@ -200,7 +203,11 @@ impl Deck {
         xml + "</a:p>"
     }
     fn warn(&mut self, t: &str) {
-        let msg = format!("{}枚目　{t}", self.pages.len() + 1);
+        let msg = tr!(
+            "deck-slide-warning",
+            number = self.pages.len() + 1,
+            message = t
+        );
         if !self.warnings.contains(&msg) {
             self.warnings.push(msg)
         }
@@ -243,7 +250,7 @@ impl Deck {
             data += &format!(r#"<a:tr h="{}">"#, h * 12700);
             let row = Content::parse(s, o.content(s));
             if row.math {
-                self.warn("表内の添字は文字に変換")
+                self.warn(tr!("deck-table-scripts"))
             }
             for c in row.cells {
                 let p = self.runs(out, &c.runs, &c.align);
@@ -260,7 +267,7 @@ impl Deck {
             data += "</a:tr>"
         }
         out.parts += &format!(
-            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="表 {id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{grid}</a:tblGrid>{data}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="Table {id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{grid}</a:tblGrid>{data}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
             coords(r)
         );
         self.tables += 1;
@@ -291,13 +298,13 @@ impl Deck {
         };
         let dash = if style == 3 { "dash" } else { "solid" };
         let head = if style == 2 {
-            self.warn("抑制線の終端をダイヤに置換");
+            self.warn(tr!("deck-end-marker"));
             "diamond"
         } else {
             "triangle"
         };
         out.parts += &format!(
-            r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="{id}" name="接続線 {id}"/><p:cNvCxnSpPr><a:stCxn id="{}" idx="{}"/><a:endCxn id="{}" idx="{}"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipH="{}" flipV="{}">{}</a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln w="19050">{}<a:prstDash val="{dash}"/><a:tailEnd type="{head}"/></a:ln></p:spPr></p:cxnSp>"#,
+            r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="{id}" name="Connector {id}"/><p:cNvCxnSpPr><a:stCxn id="{}" idx="{}"/><a:endCxn id="{}" idx="{}"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipH="{}" flipV="{}">{}</a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln w="19050">{}<a:prstDash val="{dash}"/><a:tailEnd type="{head}"/></a:ln></p:spPr></p:cxnSp>"#,
             a + 3,
             port(u, start),
             b + 3,
@@ -316,7 +323,7 @@ impl Deck {
         let x = |x: i32| ((x as f32 * w as f32 / p.width_pt).round() as u32).min(w);
         let y = |y: i32| ((y as f32 * h as f32 / p.height_pt).round() as u32).min(h);
         let (left, top, right, bottom) = (x(r.x), y(r.y), x(r.x + r.w), y(r.y + r.h));
-        ensure!(left < right && top < bottom, "画像領域が空です");
+        ensure!(left < right && top < bottom, tr!("deck-empty-image"));
         let data = frame.as_bytes(0).context("missing image")?;
         let pixels = image::RgbaImage::from_fn(right - left, bottom - top, |i, j| {
             let n = (((top + j) * w + left + i) * 4) as usize;
@@ -329,7 +336,7 @@ impl Deck {
             .rels
             .add("image", format!("../media/image{}.png", self.images.len()));
         out.parts += &format!(
-            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="画像 {id}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#,
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="Picture {id}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#,
             trans(r, 0)
         );
         Ok(())
@@ -341,7 +348,7 @@ impl Deck {
             p.index == slide.last
                 && p.width_pt as i32 == self.size[0]
                 && p.height_pt as i32 == self.size[1],
-            "ページサイズか段階が一致しません"
+            tr!("deck-mismatch")
         );
         let mut out = SlideXml::default();
         out.background = compact::background(s, self.pages.len()).map(|v| v.1);
@@ -357,7 +364,7 @@ impl Deck {
             }
         }
         if slide.first != slide.last {
-            self.warn("段階表示は最終状態を使用")
+            self.warn(tr!("deck-last-build"))
         }
         let title = &s[slide.title.clone()];
         let mut title_text = Content::parse(s, title);
@@ -387,7 +394,7 @@ impl Deck {
                 && !l.starts_with("\\slide_label(")
         });
         if flow || title_text.unknown {
-            self.warn("本文の流し込みや独自記法を含むためページ画像に変換");
+            self.warn(tr!("deck-page-rasterized"));
             self.raster(
                 &mut out,
                 2,
@@ -410,7 +417,7 @@ impl Deck {
                 }
                 self.text(
                     &mut out,
-                    2,
+                    TITLE_ID,
                     BoxPt {
                         x: 32,
                         y: 30,
@@ -418,7 +425,7 @@ impl Deck {
                         h: 42,
                     },
                     &title_text.runs,
-                    "タイトル",
+                    tr!("deck-title"),
                     0,
                     "left",
                 );
@@ -451,14 +458,21 @@ impl Deck {
                         None
                     };
                     if let Some(geom) = geom {
-                        self.warn("基本図形の線と塗りを標準化");
-                        out.parts += &shape(id, "図形", o.rect, o.angle(), String::new(), geom);
+                        self.warn(tr!("deck-shape-style-default"));
+                        out.parts += &shape(
+                            id,
+                            tr!("deck-shape"),
+                            o.rect,
+                            o.angle(),
+                            String::new(),
+                            geom,
+                        );
                         continue;
                     }
                 }
                 let t = Content::parse(s, b);
                 if t.unknown || b.starts_with("\\drawing(") {
-                    self.warn("数式・作図・独自記法の枠を画像に変換");
+                    self.warn(tr!("deck-rasterized"));
                     self.raster(&mut out, id, p, o.rect)?;
                     continue;
                 }
@@ -501,7 +515,7 @@ impl Deck {
                                 ..o.rect
                             },
                             &cell.runs,
-                            "項目",
+                            tr!("deck-item"),
                             0,
                             &cell.align,
                         );
@@ -518,7 +532,7 @@ impl Deck {
                                 ..o.rect
                             },
                             &t.runs[at..],
-                            "項目",
+                            tr!("deck-item"),
                             0,
                             "left",
                         )
@@ -526,7 +540,7 @@ impl Deck {
                     continue;
                 }
                 if t.math {
-                    self.warn("添字は編集できる文字に変換")
+                    self.warn(tr!("deck-scripts-text"))
                 }
                 let align = t.cells.first().map_or("left", |c| c.align.as_str());
                 // A tight mouse hit area is too narrow when Office substitutes fonts.
@@ -543,7 +557,7 @@ impl Deck {
         self.pages.push(out);
         ensure!(
             self.images.iter().map(Vec::len).sum::<usize>() <= 96 * 1024 * 1024,
-            "画像の合計が 96 MB を超えました"
+            tr!("deck-images-limit")
         );
         Ok(())
     }
@@ -583,8 +597,8 @@ impl Deck {
             layout.xml(),
         )?;
         let title = shape(
-            2,
-            "タイトル",
+            TITLE_ID,
+            tr!("deck-title"),
             BoxPt {
                 x: 32,
                 y: 30,
@@ -606,7 +620,7 @@ impl Deck {
             "ppt/slideLayouts/slideLayout1.xml",
             "presentationml.slideLayout",
             format!(
-                r#"<p:sldLayout {NS} type="titleOnly" preserve="1"><p:cSld name="研究発表">{TREE}{title}</p:spTree></p:cSld>{OVERRIDE}</p:sldLayout>"#
+                r#"<p:sldLayout {NS} type="titleOnly" preserve="1"><p:cSld name="Fuzukue">{TREE}{title}</p:spTree></p:cSld>{OVERRIDE}</p:sldLayout>"#
             ),
         )?;
         let mut rel = Rels::default();
@@ -716,4 +730,26 @@ fn note_placeholder(id: usize, kind: &str, content: &str, master: bool) -> Strin
     format!(
         r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{kind}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="{kind}" idx="{id}"/></p:nvPr></p:nvSpPr><p:spPr>{pos}</p:spPr>{text}</p:sp>"#
     )
+}
+
+#[test]
+fn translated_names_do_not_change_powerpoint_placeholder_roles() {
+    use fuzukue_i18n::Locale;
+    let previous = crate::i18n::current();
+    let rect = BoxPt {
+        x: 0,
+        y: 0,
+        w: 90,
+        h: 36,
+    };
+    for (tag, expected) in [("en", "Title"), ("ja", "タイトル")] {
+        crate::i18n::set_test_locale(Locale::supported(tag).unwrap());
+        let title = tr!("deck-title");
+        assert_eq!(title, expected);
+        let placeholder = r#"<p:ph type="title"/>"#;
+        assert!(shape(TITLE_ID, title, rect, 0, String::new(), "rect").contains(placeholder));
+        assert!(!shape(3, title, rect, 0, String::new(), "rect").contains(placeholder));
+        assert!(tr!("deck-slide-number", number = 7).contains('7'));
+    }
+    crate::i18n::set_test_locale(previous);
 }

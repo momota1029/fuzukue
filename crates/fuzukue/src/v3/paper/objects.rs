@@ -271,14 +271,20 @@ impl Paper {
     }
     pub(crate) fn selection_label(&self) -> String {
         if let Some([a, b, c, d]) = self.board.range {
-            return format!("{}行{}列 〜 {}行{}列", a + 1, b + 1, c + 1, d + 1);
+            return tr!(
+                "deck-cell-range",
+                top = a + 1,
+                left = b + 1,
+                bottom = c + 1,
+                right = d + 1
+            );
         }
         if let [i] = self.board.selected[..] {
             if let Some(w) = self.board.all[i].wire() {
                 return format!(
                     "{} → {}",
-                    w.names[0].as_deref().unwrap_or("自由"),
-                    w.names[1].as_deref().unwrap_or("自由")
+                    w.names[0].as_deref().unwrap_or(tr!("deck-free")),
+                    w.names[1].as_deref().unwrap_or(tr!("deck-free"))
                 );
             }
         }
@@ -287,7 +293,7 @@ impl Paper {
     pub(crate) fn inspector(
         &self,
         cx: &App,
-    ) -> Option<(&'static str, formatting::Face, u64, bool)> {
+    ) -> Option<(board::ObjectKind, formatting::Face, u64, bool)> {
         let page = self.checked(cx)?;
         let &i = self.board.selected.first()?;
         let o = self.board.all.get(i)?;
@@ -330,14 +336,21 @@ impl Paper {
             .map(|(i, o)| {
                 let t = Content::parse(&p.source, o.content(&p.source));
                 let name = match o.kind(&p.source) {
-                    "接続線" => "→  接続線".into(),
-                    "図の書式" => "画像".into(),
-                    "テーブル" if o.grid().is_some() => {
+                    board::ObjectKind::Connector => tr!("deck-connector-label").into(),
+                    board::ObjectKind::Picture => tr!("deck-image").into(),
+                    board::ObjectKind::Table if o.grid().is_some() => {
                         let g = o.grid().unwrap();
-                        format!("表　{} 行 × {} 列", g.rows.len(), g.widths.len())
+                        tr!(
+                            "deck-table-size",
+                            rows = g.rows.len(),
+                            cols = g.widths.len()
+                        )
                     }
-                    "図形の書式" => o.name().map(str::to_owned).unwrap_or_else(|| {
-                        format!("図形　{}", t.plain().chars().take(14).collect::<String>())
+                    board::ObjectKind::Shape => o.name().map(str::to_owned).unwrap_or_else(|| {
+                        tr!(
+                            "deck-shape-name",
+                            name = t.plain().chars().take(14).collect::<String>()
+                        )
                     }),
                     _ => t.plain().chars().take(26).collect(),
                 };
@@ -1647,7 +1660,7 @@ impl Paper {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Input::new(&edit.field)
-                            .aria_label("枠の内容を編集")
+                            .aria_label(tr!("deck-edit-box"))
                             .bordered(false),
                     ),
             );

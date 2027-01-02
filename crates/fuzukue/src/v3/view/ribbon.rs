@@ -56,7 +56,7 @@ impl Render for DragSlide {
             .bg(rgb(GREEN))
             .text_color(rgb(PAPER))
             .rounded_md()
-            .child(format!("スライド {}", self.index + 1))
+            .child(tr!("deck-slide-number", number = self.index + 1))
     }
 }
 fn row(id: &'static str) -> gpui_kit::Stateful<Div> {
@@ -83,14 +83,12 @@ fn tool(id: &str, title: &str, op: Op, on: bool, cx: &Cx) -> AnyElement {
         let good = s.paper.update(cx, |p, cx| p.operate(op, w, cx));
         if !good {
             s.status = match op {
-                Op::Connect(_) => "接続する枠を始点、終点の順に Shift で2個選択。".into(),
-                Op::GridEdit("merge") => {
-                    "同じ行で結合する範囲をドラッグしてね。左端以外は空のセルが必要だよ。".into()
-                }
-                Op::GridEdit(_) => "行・列の範囲と紙面の空き、結合セルを確認してね。".into(),
-                Op::Space(_) => "間隔をそろえるには枠を3個以上選択。".into(),
-                Op::Step => "2個目以降の枠を選択。最初の枠の前には段階を作れません。".into(),
-                _ => "この操作に対応する枠を選択してね。組版中は完了後にもう一度。".into(),
+                Op::Connect(_) => tr!("deck-connect-hint").into(),
+                Op::GridEdit("merge") => tr!("deck-merge-hint").into(),
+                Op::GridEdit(_) => tr!("deck-row-hint").into(),
+                Op::Space(_) => tr!("deck-distribute-hint").into(),
+                Op::Step => tr!("deck-step-target").into(),
+                _ => tr!("deck-select-box").into(),
             }
         }
     })
@@ -102,28 +100,32 @@ impl Desk {
     pub(super) fn slide_tabs(&self, cx: &Cx) -> AnyElement {
         let mut d = h_flex().gap_1().flex_none();
         if self.navigator.ribbon.library {
-            d = d.child(btn("r-slides", "縮図", false, cx, |s, _, _| {
-                s.navigator.ribbon.library = false
-            }))
+            d = d.child(btn(
+                "r-slides",
+                tr!("deck-thumbnails"),
+                false,
+                cx,
+                |s, _, _| s.navigator.ribbon.library = false,
+            ))
         }
         if self.navigator.ribbon.reference {
-            d = d.child(btn("r-props", "書式", false, cx, |s, _, _| {
+            d = d.child(btn("r-props", tr!("deck-format"), false, cx, |s, _, _| {
                 s.navigator.ribbon.reference = false
             }))
         }
         let context = self.paper.read(cx).inspector(cx);
         let mut names = vec![
-            "ホーム",
-            "挿入",
-            "デザイン",
-            "配置",
-            "表示",
-            "発表",
-            "ファイル",
-            "参照",
+            tr!("deck-home"),
+            tr!("deck-insert"),
+            tr!("deck-design"),
+            tr!("deck-arrange"),
+            tr!("deck-view"),
+            tr!("deck-present"),
+            tr!("deck-file"),
+            tr!("deck-reference"),
         ];
         if let Some((kind, ..)) = context {
-            names.push(kind)
+            names.push(kind.label())
         }
         let active = if self.navigator.ribbon.tab < names.len() {
             self.navigator.ribbon.tab
@@ -142,7 +144,7 @@ impl Desk {
         d.child(divider())
             .child(btn(
                 "project-now",
-                "▶ 投影",
+                tr!("deck-project"),
                 true,
                 cx,
                 Self::open_presentation,
@@ -195,9 +197,9 @@ impl Desk {
         let draw = tool(
             "r-create-text",
             if p.placing_text() {
-                "紙面をクリック／ドラッグ　Esc で中止"
+                tr!("deck-click-drag")
             } else {
-                "＋ 文字枠"
+                tr!("deck-add-text")
             },
             NewText,
             p.placing_text(),
@@ -216,7 +218,7 @@ impl Desk {
         };
         let layers = btn(
             "r-layers",
-            "選択ウィンドウ",
+            tr!("deck-selection-pane"),
             z.layers,
             cx,
             |s, _, _| {
@@ -229,16 +231,19 @@ impl Desk {
                 if let Some((kind, f, _, locked)) = context {
                     if locked {
                         return d
-                            .child(action("ロック解除", Lock))
+                            .child(action(tr!("deck-unlock"), Lock))
                             .child(layers)
                             .into_any_element();
                     }
-                    if kind == "接続線" || kind == "図の書式" || kind == "図形の書式" {
+                    if kind == board::ObjectKind::Connector
+                        || kind == board::ObjectKind::Picture
+                        || kind == board::ObjectKind::Shape
+                    {
                         d = d
-                            .child(menu("r-ctx", kind, 8))
-                            .child(action("編集", Edit))
-                            .child(action("複製", Duplicate))
-                            .child(action("削除", Delete))
+                            .child(menu("r-ctx", kind.label(), 8))
+                            .child(action(tr!("deck-edit"), Edit))
+                            .child(action(tr!("deck-duplicate"), Duplicate))
+                            .child(action(tr!("deck-delete"), Delete))
                             .child(layers)
                             .child(draw);
                     } else {
@@ -268,40 +273,40 @@ impl Desk {
                                     .flex_none()
                                     .border_b_2()
                                     .border_color(rgb(f.ink.unwrap_or(0x232f3a)))
-                                    .child(menu("r-palette", "文字色 ▾", 9)),
+                                    .child(menu("r-palette", tr!("deck-font-colors"), 9)),
                             )
-                            .child(menu("r-styles", "スタイル ▾", 2))
+                            .child(menu("r-styles", tr!("deck-styles"), 2))
                             .child(divider())
-                            .child(action("編集", Edit))
-                            .child(action("複製", Duplicate))
+                            .child(action(tr!("deck-edit"), Edit))
+                            .child(action(tr!("deck-duplicate"), Duplicate))
                             .child(draw)
-                            .child(action("コード", Source));
+                            .child(action(tr!("deck-code"), Source));
                     }
                 } else {
                     d = d
                         .child(draw)
-                        .child(add("＋ スライド", Item::Slide))
-                        .child(menu("r-layouts", "レイアウト ▾", 11))
+                        .child(add(tr!("deck-add-slide"), Item::Slide))
+                        .child(menu("r-layouts", tr!("deck-layouts"), 11))
                         .child(divider())
                         .child(self.table_button(cx))
-                        .child(add("画像", Item::Image))
-                        .child(add("数式", Item::Formula))
-                        .child(action("全選択", All))
+                        .child(add(tr!("deck-image"), Item::Image))
+                        .child(add(tr!("deck-math"), Item::Formula))
+                        .child(action(tr!("deck-select-all"), All))
                         .child(layers);
                 }
             }
             1 => {
                 d = d.child(draw);
                 for (title, k) in [
-                    ("矢印", "wire"),
-                    ("直線", "line"),
-                    ("抑制", "bar"),
-                    ("両矢印", "both"),
-                    ("四角形", "rect"),
-                    ("角丸", "round"),
-                    ("楕円", "ellipse"),
-                    ("三角", "triangle"),
-                    ("太矢印", "arrow"),
+                    (tr!("deck-arrow"), "wire"),
+                    (tr!("deck-line"), "line"),
+                    (tr!("deck-inhibit"), "bar"),
+                    (tr!("deck-two-way"), "both"),
+                    (tr!("deck-rectangle"), "rect"),
+                    (tr!("deck-rounded"), "round"),
+                    (tr!("deck-ellipse"), "ellipse"),
+                    (tr!("deck-triangle"), "triangle"),
+                    (tr!("deck-block-arrow"), "arrow"),
                 ] {
                     d = d.child(tool(
                         &format!("draw-{k}"),
@@ -312,19 +317,19 @@ impl Desk {
                     ))
                 }
                 if p.tool_name().is_some() {
-                    d = d.child(label("紙面をドラッグ　Esc で中止"))
+                    d = d.child(label(tr!("deck-drag-page")))
                 }
                 for (name, item) in [
-                    ("画像", Item::Image),
-                    ("数式", Item::Formula),
-                    ("表の行", Item::Table),
-                    ("新規スライド", Item::Slide),
+                    (tr!("deck-image"), Item::Image),
+                    (tr!("deck-math"), Item::Formula),
+                    (tr!("deck-table-row"), Item::Table),
+                    (tr!("deck-create"), Item::Slide),
                 ] {
                     d = d.child(add(name, item));
                 }
                 d = d.child(self.table_button(cx)).child(btn(
                     "r-citation",
-                    "リンク",
+                    tr!("deck-link"),
                     false,
                     cx,
                     |s, w, cx| s.link_dialog(w, cx),
@@ -332,12 +337,16 @@ impl Desk {
             }
             2 => {
                 d = d
-                    .child(btn("r-master", "マスター", false, cx, |s, w, cx| {
-                        s.master(w, cx)
-                    }))
+                    .child(btn(
+                        "r-master",
+                        tr!("deck-master"),
+                        false,
+                        cx,
+                        |s, w, cx| s.master(w, cx),
+                    ))
                     .child(btn(
                         "r-slide-bg",
-                        "スライドの背景…",
+                        tr!("deck-background"),
                         false,
                         cx,
                         |s, w, cx| {
@@ -352,7 +361,7 @@ impl Desk {
                             };
                             let now = board::compact::background(&doc, i).map_or(0xffffff, |v| v.1);
                             s.prompt_patch(
-                                "スライドの背景　#RRGGBB / R,G,B",
+                                tr!("deck-background-prompt"),
                                 format!("#{now:06X}"),
                                 doc.clone(),
                                 move |v| {
@@ -368,12 +377,16 @@ impl Desk {
                             )
                         },
                     ))
-                    .child(menu("r-layout", "レイアウト", 11))
-                    .child(btn("r-theme", "共通配色", false, cx, |s, w, cx| {
-                        s.theme_dialog(w, cx)
-                    }))
+                    .child(menu("r-layout", tr!("deck-layout"), 11))
+                    .child(btn(
+                        "r-theme",
+                        tr!("deck-palette"),
+                        false,
+                        cx,
+                        |s, w, cx| s.theme_dialog(w, cx),
+                    ))
                     .child(divider());
-                for (i, (name, pt, ..)) in fmt::ROLES.iter().enumerate() {
+                for (i, (name, pt, ..)) in fmt::roles().iter().enumerate() {
                     d = d.child(tool(
                         &format!("role{i}"),
                         &format!("{name} {pt}"),
@@ -385,19 +398,15 @@ impl Desk {
             }
             6 => {
                 d = d
-                    .child(btn(
-                        "r-pptx",
-                        "PowerPoint 書き出し…",
-                        true,
-                        cx,
-                        |s, w, cx| s.powerpoint(false, w, cx),
-                    ))
+                    .child(btn("r-pptx", tr!("deck-export"), true, cx, |s, w, cx| {
+                        s.powerpoint(false, w, cx)
+                    }))
                     .child(btn(
                         "r-pptx-notes",
                         if self.navigator.ribbon.notes_export {
-                            "✓ ノートを含める"
+                            tr!("deck-with-notes")
                         } else {
-                            "ノートなし"
+                            tr!("deck-without-notes")
                         },
                         self.navigator.ribbon.notes_export,
                         cx,
@@ -407,13 +416,17 @@ impl Desk {
                     ))
                     .child(btn(
                         "r-open-pptx",
-                        "PPTX から別稿を作成…",
+                        tr!("deck-import"),
                         false,
                         cx,
                         |s, w, cx| s.powerpoint(true, w, cx),
                     ))
                     .child(divider());
-                for (name, kind) in [("PDF", "pdf"), ("TeX", "tex"), ("TeX 一式", "zip")] {
+                for (name, kind) in [
+                    ("PDF", "pdf"),
+                    ("TeX", "tex"),
+                    (tr!("deck-tex-package"), "zip"),
+                ] {
                     d = d.child(btn(
                         &format!("r-export-{kind}"),
                         name,
@@ -427,14 +440,14 @@ impl Desk {
                 d = d
                     .child(btn(
                         "r-add-link",
-                        "原著へのリンク",
+                        tr!("deck-original-link"),
                         false,
                         cx,
                         |s, w, cx| s.link_dialog(w, cx),
                     ))
                     .child(btn(
                         "r-library-links",
-                        "資料・コメント",
+                        tr!("deck-comments"),
                         z.reference,
                         cx,
                         |s, _, cx| s.ribbon_reference(cx),
@@ -442,84 +455,87 @@ impl Desk {
             }
             8 => {
                 match context.as_ref().map(|v| v.0) {
-                    Some("接続線") => {
+                    Some(board::ObjectKind::Connector) => {
                         d = d
-                            .child(action("矢印 →", Wire(1)))
-                            .child(action("抑制 ⊣", Wire(2)))
-                            .child(action("破線", Wire(3)))
-                            .child(action("直線", Wire(4)))
-                            .child(action("両矢印", Wire(5)))
-                            .child(action("接続解除", Detach))
-                            .child(action("反転", Reverse))
-                            .child(menu("wire-color", "線の色", 9))
-                            .child(action("細", Attribute("line", "1")))
-                            .child(action("太", Attribute("line", "3")))
+                            .child(action(tr!("deck-arrow-end"), Wire(1)))
+                            .child(action(tr!("deck-inhibit-end"), Wire(2)))
+                            .child(action(tr!("deck-dashed"), Wire(3)))
+                            .child(action(tr!("deck-line"), Wire(4)))
+                            .child(action(tr!("deck-two-way"), Wire(5)))
+                            .child(action(tr!("deck-disconnect"), Detach))
+                            .child(action(tr!("deck-reverse"), Reverse))
+                            .child(menu("wire-color", tr!("deck-line-color"), 9))
+                            .child(action(tr!("deck-thin"), Attribute("line", "1")))
+                            .child(action(tr!("deck-thick"), Attribute("line", "3")))
                     }
-                    Some("図の書式") => {
+                    Some(board::ObjectKind::Picture) => {
                         d = d
-                            .child(action("トリミング ＋", Crop(5)))
+                            .child(action(tr!("deck-crop-more"), Crop(5)))
                             .child(action("−", Crop(-5)))
-                            .child(action("左回転", Rotate(-15)))
-                            .child(action("右回転", Rotate(15)))
+                            .child(action(tr!("deck-rotate-left"), Rotate(-15)))
+                            .child(action(tr!("deck-rotate-right"), Rotate(15)))
                     }
-                    Some("図形の書式") if p.compact_kind().is_some() => {
+                    Some(board::ObjectKind::Shape) if p.compact_kind().is_some() => {
                         d = d
-                            .child(picker("shape-fill", "塗りつぶし…", 2))
-                            .child(action("塗りなし", Attribute("fill", "\"none\"")))
-                            .child(action("枠なし", Attribute("stroke", "\"none\"")))
-                            .child(action("細線", Attribute("line", "1")))
-                            .child(action("太線", Attribute("line", "3")))
-                            .child(picker("shape-size", "文字サイズ", 0))
-                            .child(menu("shape-ink", "文字色", 9))
-                            .child(action("文字入力", Edit))
+                            .child(picker("shape-fill", tr!("deck-fill"), 2))
+                            .child(action(tr!("deck-no-fill"), Attribute("fill", "\"none\"")))
+                            .child(action(
+                                tr!("deck-no-border"),
+                                Attribute("stroke", "\"none\""),
+                            ))
+                            .child(action(tr!("deck-thin-line"), Attribute("line", "1")))
+                            .child(action(tr!("deck-thick-line"), Attribute("line", "3")))
+                            .child(picker("shape-size", tr!("deck-font-size"), 0))
+                            .child(menu("shape-ink", tr!("deck-font-color"), 9))
+                            .child(action(tr!("deck-type"), Edit))
                     }
-                    Some("テーブル") if p.compact_kind() == Some("table") => {
+                    Some(board::ObjectKind::Table) if p.compact_kind() == Some("table") => {
                         d = d
-                            .child(picker("cell-fill", "セルの塗りつぶし…", 2))
-                            .child(menu("table-ink", "文字色", 9))
-                            .child(action("行", Scope(1)))
-                            .child(action("列", Scope(2)))
-                            .child(action("表全体", Scope(3)))
-                            .child(action("結合", GridEdit("merge")))
-                            .child(action("分割", GridEdit("split")))
-                            .child(action("行＋", GridEdit("addrow")))
-                            .child(action("行−", GridEdit("delrow")))
-                            .child(action("列＋", GridEdit("addcol")))
-                            .child(action("列−", GridEdit("delcol")))
+                            .child(picker("cell-fill", tr!("deck-cell-fill"), 2))
+                            .child(menu("table-ink", tr!("deck-font-color"), 9))
+                            .child(action(tr!("deck-row"), Scope(1)))
+                            .child(action(tr!("deck-column"), Scope(2)))
+                            .child(action(tr!("deck-whole-table"), Scope(3)))
+                            .child(action(tr!("deck-merge"), GridEdit("merge")))
+                            .child(action(tr!("deck-split"), GridEdit("split")))
+                            .child(action(tr!("deck-row-plus"), GridEdit("addrow")))
+                            .child(action(tr!("deck-row-minus"), GridEdit("delrow")))
+                            .child(action(tr!("deck-column-plus"), GridEdit("addcol")))
+                            .child(action(tr!("deck-column-minus"), GridEdit("delcol")))
                     }
-                    Some("テーブル") => {
+                    Some(board::ObjectKind::Table) => {
                         d = d
-                            .child(action("列幅 −", Column(-4)))
-                            .child(action("列幅 ＋", Column(4)))
-                            .child(menu("table-ink", "セル文字色", 9))
-                            .child(format("見出し", F::Toggle("strong")))
-                            .child(format("網掛け", F::Fill(0xf2f2f2)))
-                            .child(label("境界をドラッグで列幅変更"))
+                            .child(action(tr!("deck-narrower"), Column(-4)))
+                            .child(action(tr!("deck-wider"), Column(4)))
+                            .child(menu("table-ink", tr!("deck-cell-text-color"), 9))
+                            .child(format(tr!("deck-heading"), F::Toggle("strong")))
+                            .child(format(tr!("deck-shading"), F::Fill(0xf2f2f2)))
+                            .child(label(tr!("deck-column-drag")))
                     }
-                    Some("文字の書式") => {
+                    Some(board::ObjectKind::Text) => {
                         d = d
-                            .child(action("文字に合わせる", Fit(1)))
-                            .child(action("幅を固定", Fit(2)))
-                            .child(action("枠を固定", Fit(3)))
-                            .child(format("左揃え", F::Justify("left")))
-                            .child(format("中央", F::Justify("center")))
-                            .child(format("右揃え", F::Justify("right")))
-                            .child(format("書式クリア", F::Clear))
+                            .child(action(tr!("deck-fit-text"), Fit(1)))
+                            .child(action(tr!("deck-fixed-width"), Fit(2)))
+                            .child(action(tr!("deck-pin-box"), Fit(3)))
+                            .child(format(tr!("deck-align-left"), F::Justify("left")))
+                            .child(format(tr!("deck-center"), F::Justify("center")))
+                            .child(format(tr!("deck-align-right"), F::Justify("right")))
+                            .child(format(tr!("deck-clear-format"), F::Clear))
                     }
                     _ => {
                         d = d
-                            .child(action("編集", Edit))
-                            .child(action("ソース", Source))
+                            .child(action(tr!("deck-edit"), Edit))
+                            .child(action(tr!("deck-source-view"), Source))
                     }
                 }
                 d = d
                     .child(divider())
-                    .child(action("前面", Layer(true)))
-                    .child(action("背面", Layer(false)))
+                    .child(action(tr!("deck-front"), Layer(true)))
+                    .child(action(tr!("deck-back"), Layer(false)))
                     .child(layers);
             }
             9 => {
-                d = d.child(label("テーマ")).gap(px(3.));
+                d = d.child(label(tr!("deck-theme"))).gap(px(3.));
                 for (i, (_, c)) in fmt::COLORS
                     .into_iter()
                     .chain([("up", fmt::UP), ("down", fmt::DOWN), ("gray", 0x595959)])
@@ -546,7 +562,7 @@ impl Desk {
                                 {
                                     s.navigator.ribbon.tab = 0
                                 } else {
-                                    s.status = "先に文字枠かセルを選択してね。".into()
+                                    s.status = tr!("deck-need-text").into()
                                 }
                                 cx.notify()
                             })),
@@ -554,15 +570,15 @@ impl Desk {
                 }
                 d = d.child(picker("r-custom", "HEX / RGB…", 1)).child(picker(
                     "r-fill",
-                    "背景色…",
+                    tr!("deck-background-picker"),
                     2,
                 ));
             }
             10 => {
                 d = d
-                    .child(format("ゴシック", F::Family(true)))
-                    .child(format("明朝", F::Family(false)))
-                    .child(format("太字", F::Toggle("strong")))
+                    .child(format(tr!("deck-sans"), F::Family(true)))
+                    .child(format(tr!("deck-serif"), F::Family(false)))
+                    .child(format(tr!("deck-bold"), F::Toggle("strong")))
                     .child(divider());
                 for n in [11, 13, 16, 17, 18, 20, 22, 24, 26, 30, 32, 36] {
                     d = d.child(tool(
@@ -576,14 +592,14 @@ impl Desk {
             }
             11 => {
                 for (i, name) in [
-                    "表紙",
-                    "タイトルと本文",
-                    "比較",
-                    "作用機序",
-                    "DEG 照合",
-                    "考察",
-                    "原著紹介",
-                    "白紙",
+                    tr!("deck-cover"),
+                    tr!("deck-title-body"),
+                    tr!("deck-compare"),
+                    tr!("deck-mechanism"),
+                    tr!("deck-deg"),
+                    tr!("deck-discussion"),
+                    tr!("deck-article"),
+                    tr!("deck-blank"),
                 ]
                 .into_iter()
                 .enumerate()
@@ -599,21 +615,21 @@ impl Desk {
             }
             3 => {
                 for (name, op) in [
-                    ("左", Align(0, 0)),
-                    ("中央", Align(0, 1)),
-                    ("右", Align(0, 2)),
-                    ("上", Align(1, 0)),
-                    ("上下中央", Align(1, 1)),
-                    ("下", Align(1, 2)),
-                    ("横均等", Space(0)),
-                    ("縦均等", Space(1)),
-                    ("グループ", Group(true)),
-                    ("解除", Group(false)),
-                    ("前面", Layer(true)),
-                    ("背面", Layer(false)),
-                    ("接続 →", Connect(1)),
-                    ("抑制 ⊣", Connect(2)),
-                    ("破線", Connect(3)),
+                    (tr!("deck-left"), Align(0, 0)),
+                    (tr!("deck-center"), Align(0, 1)),
+                    (tr!("deck-right"), Align(0, 2)),
+                    (tr!("deck-top"), Align(1, 0)),
+                    (tr!("deck-middle"), Align(1, 1)),
+                    (tr!("deck-bottom"), Align(1, 2)),
+                    (tr!("deck-horizontal"), Space(0)),
+                    (tr!("deck-vertical"), Space(1)),
+                    (tr!("deck-group"), Group(true)),
+                    (tr!("deck-ungroup"), Group(false)),
+                    (tr!("deck-front"), Layer(true)),
+                    (tr!("deck-back"), Layer(false)),
+                    (tr!("deck-connect"), Connect(1)),
+                    (tr!("deck-inhibit-end"), Connect(2)),
+                    (tr!("deck-dashed"), Connect(3)),
                 ] {
                     d = d.child(action(name, op));
                 }
@@ -621,18 +637,18 @@ impl Desk {
             4 => {
                 d = d
                     .child(layers)
-                    .child(tool("r-grid", "グリッド", Grid, grid, cx))
-                    .child(tool("r-snap", "吸着", Snap, snap, cx))
+                    .child(tool("r-grid", tr!("deck-grid"), Grid, grid, cx))
+                    .child(tool("r-snap", tr!("deck-snap"), Snap, snap, cx))
                     .child(btn(
                         "r-library",
-                        "目次・履歴",
+                        tr!("deck-navigation"),
                         z.library,
                         cx,
                         |s, _, _| s.navigator.ribbon.library ^= true,
                     ))
                     .child(btn(
                         "r-ref",
-                        "資料・コメント",
+                        tr!("deck-comments"),
                         z.reference,
                         cx,
                         |s, _, cx| s.ribbon_reference(cx),
@@ -641,24 +657,20 @@ impl Desk {
             }
             _ => {
                 d = d
-                    .child(action("選択枠の前で区切る／解除", Step))
-                    .child(btn(
-                        "r-note",
-                        "発表者ノート",
-                        false,
-                        cx,
-                        |s, w, cx| s.current_slide(DeckOp::Note, w, cx),
-                    ))
+                    .child(action(tr!("deck-toggle-step"), Step))
+                    .child(btn("r-note", tr!("deck-notes"), false, cx, |s, w, cx| {
+                        s.current_slide(DeckOp::Note, w, cx)
+                    }))
                     .child(btn(
                         "r-handout",
-                        "配布用一覧",
+                        tr!("deck-handout"),
                         z.handout,
                         cx,
                         |s, _, _| s.navigator.ribbon.handout ^= true,
                     ))
                     .child(btn(
                         "r-present",
-                        "投影・リハーサル",
+                        tr!("deck-rehearse"),
                         true,
                         cx,
                         Self::open_presentation,
@@ -685,7 +697,7 @@ impl Desk {
             .child(btn(
                 "zoom-fit",
                 if zoom == 0 {
-                    "全体".into()
+                    tr!("deck-fit").into()
                 } else {
                     format!("{zoom}%")
                 },
@@ -734,10 +746,16 @@ impl Desk {
                 at..at,
                 if let Some((head, indent)) = crate::indent::slide(&source, at) {
                     format!(
-                        "{n}{n}{head}\\{name}[新しいスライド]:{n}{indent}ここから書き始めよう。"
+                        "{n}{n}{head}\\{name}[{}]:{n}{indent}{}",
+                        tr!("deck-new"),
+                        tr!("deck-start")
                     )
                 } else {
-                    format!("{n}{n}\\{name}[新しいスライド]{{{n}ここから書き始めよう。{n}}}")
+                    format!(
+                        "{n}{n}\\{name}[{}]{{{n}{}{n}}}",
+                        tr!("deck-new"),
+                        tr!("deck-start")
+                    )
                 },
             ),
             slide.last + 1,
@@ -811,7 +829,7 @@ impl Desk {
                                         .id("r-cancel")
                                         .p_2()
                                         .cursor_pointer()
-                                        .child("閉じる")
+                                        .child(tr!("deck-close"))
                                         .on_click(|_, w, cx| w.close_dialog(cx)),
                                 )
                                 .child(
@@ -822,7 +840,7 @@ impl Desk {
                                         .bg(rgb(GREEN))
                                         .text_color(rgb(PAPER))
                                         .cursor_pointer()
-                                        .child("適用")
+                                        .child(tr!("deck-apply"))
                                         .on_click(move |_, w, cx| {
                                             if w.has_marked_text(cx) {
                                                 return;
@@ -833,9 +851,7 @@ impl Desk {
                                                     || s.source.read(cx).text() != source.as_ref()
                                                     || !s.can_insert(cx)
                                                 {
-                                                    s.status =
-                                                        "原稿が変わったため適用しませんでした。"
-                                                            .into();
+                                                    s.status = tr!("deck-changed").into();
                                                     cx.notify();
                                                     return;
                                                 }
@@ -843,8 +859,7 @@ impl Desk {
                                                     w.close_dialog(cx);
                                                     s.patch(&source, patch, page, w, cx)
                                                 } else {
-                                                    s.status =
-                                                        "入力値か括弧の対応を確認してね。".into();
+                                                    s.status = tr!("deck-bad-input").into();
                                                     cx.notify()
                                                 }
                                             });
@@ -860,7 +875,7 @@ impl Desk {
             return;
         }
         let Some((s, deck)) = self.paper.read(cx).slide_data(cx) else {
-            self.status = "組版後に直接編集できるスライドを選んでね。".into();
+            self.status = tr!("deck-layout-first").into();
             return;
         };
         let Some(slide) = deck.get(index) else { return };
@@ -873,7 +888,7 @@ impl Desk {
                 let (span, title) = section_at(&s, at).unwrap_or((at..at, String::new()));
                 self.navigator.ribbon.folded.remove(&index);
                 return self.prompt_patch(
-                    "ここからのセクション名　空欄で解除",
+                    tr!("deck-section-prompt"),
                     title,
                     s,
                     move |v| {
@@ -897,7 +912,7 @@ impl Desk {
             DeckOp::Title => {
                 let r = slide.title.clone();
                 return self.prompt_patch(
-                    "スライドのタイトル",
+                    tr!("deck-slide-title"),
                     s[r.clone()].into(),
                     s,
                     move |v| board::balanced(v).then(|| (r.clone(), v.into())),
@@ -914,7 +929,7 @@ impl Desk {
                     .unwrap_or_default();
                 let source = s.clone();
                 return self.prompt_patch(
-                    "発表者ノート　投影には表示されません",
+                    tr!("deck-private-notes"),
                     initial,
                     s,
                     move |value| {
@@ -950,7 +965,7 @@ impl Desk {
             }
             DeckOp::Delete => {
                 if deck.len() < 2 {
-                    self.status = "最後の1枚は残してね。".into();
+                    self.status = tr!("deck-last-slide").into();
                     return;
                 }
                 let raw = &s[slide.range.clone()];
@@ -962,8 +977,7 @@ impl Desk {
                 for id in key {
                     let outside = format!("{}{}", &s[..slide.range.start], &s[slide.range.end..]);
                     if outside.contains(&format!("\"{id}\"")) {
-                        self.status =
-                            "他のスライドから参照中。リンク先を変更してから削除してね。".into();
+                        self.status = tr!("deck-linked-slide").into();
                         return;
                     }
                 }
@@ -1000,7 +1014,7 @@ impl Desk {
         if let Some(deck) = board::linked_deck(&text(&self.source, cx)) {
             self.present_source(Some(deck), w, cx)
         } else {
-            self.status = "本文で段落を選び「一枚にまとめる」で追加してね。".into()
+            self.status = tr!("deck-shared-hint").into()
         }
     }
     pub(super) fn attach_slide(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -1011,14 +1025,14 @@ impl Desk {
         }
         let r = self.source.read(cx).selected_range();
         let Some(span) = board::paragraph_group(&source, r) else {
-            self.status="本文の段落を選択してね。既にまとめた箇所と重なる場合はソースから範囲を調整できるよ。".into();
+            self.status = tr!("deck-overlap").into();
             return;
         };
         let nl = board::nl(&source);
         let body = source[span.clone()].to_owned();
         self.prompt_patch(
-            "共用するスライドのタイトル",
-            "要点".into(),
+            tr!("deck-shared-title"),
+            tr!("deck-point").into(),
             source,
             move |title| {
                 if title.trim().is_empty() || title.contains(['[', ']', '\n', '\r', '\\']) {
@@ -1034,37 +1048,48 @@ impl Desk {
         )
     }
     fn table_button(&self, cx: &Cx) -> AnyElement {
-        btn("insert-grid", "表", false, cx, |s, w, cx| {
-            if !s.can_insert(cx) {
-                return;
-            }
-            let Some((at, _)) = s.paper.read(cx).insert_at(s.page, false, cx) else {
-                return;
-            };
-            let source: Arc<str> = text(&s.source, cx).into();
-            let doc = source.clone();
-            let sheet = s.sheet;
-            let frames = fuzukue_v3::layout::uses_frames(&doc);
-            s.prompt_patch(
-                "表を挿入　タブ区切りで貼り付け、改行で次の行へ",
-                "項目\t値\t備考\nA\t—\t—\nB\t—\t—".into(),
-                source,
-                move |v| board::table(&doc, at, sheet, frames, v),
-                w,
-                cx,
-            )
-        })
+        btn(
+            "insert-grid",
+            tr!("deck-insert-table"),
+            false,
+            cx,
+            |s, w, cx| {
+                if !s.can_insert(cx) {
+                    return;
+                }
+                let Some((at, _)) = s.paper.read(cx).insert_at(s.page, false, cx) else {
+                    return;
+                };
+                let source: Arc<str> = text(&s.source, cx).into();
+                let doc = source.clone();
+                let sheet = s.sheet;
+                let frames = fuzukue_v3::layout::uses_frames(&doc);
+                s.prompt_patch(
+                    tr!("deck-paste-table"),
+                    format!(
+                        "{}\t{}\t{}\nA\t—\t—\nB\t—\t—",
+                        tr!("deck-item"),
+                        tr!("deck-column-value"),
+                        tr!("deck-column-note")
+                    ),
+                    source,
+                    move |v| board::table(&doc, at, sheet, frames, v),
+                    w,
+                    cx,
+                )
+            },
+        )
     }
     fn link_dialog(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(span) = self.paper.read(cx).object_edit(cx) else {
-            self.status = "出典を付ける文字枠を先に選んでね。".into();
+            self.status = tr!("deck-need-source").into();
             return;
         };
         let s: Arc<str> = text(&self.source, cx).into();
         let body = s[span.clone()].to_owned();
         let src = s.clone();
         self.prompt_patch(
-            "選択枠の出典リンク　https://…",
+            tr!("deck-url"),
             String::new(),
             s,
             move |v| {
@@ -1108,7 +1133,7 @@ impl Desk {
             }
         }
         if spans.is_empty() {
-            self.status = "共通の textcolor 定義がないため、色を変える枠を選んでね。".into();
+            self.status = tr!("deck-no-palette").into();
             return;
         }
         let initial = spans
@@ -1118,7 +1143,7 @@ impl Desk {
             .join("\n");
         let doc = source.clone();
         self.prompt_patch(
-            "共通の文字色　定義順に R,G,B を1行ずつ",
+            tr!("deck-palette-prompt"),
             initial,
             source,
             move |input| {
@@ -1216,7 +1241,11 @@ impl Desk {
                 thumb = thumb.child(label(name).p_2().text_size(px(11.)).whitespace_normal())
             }
             let num = if *end > *first + 1 {
-                format!("{:02} · {}段階", i + 1, end - first)
+                tr!(
+                    "deck-build-count",
+                    number = format!("{:02}", i + 1),
+                    count = end - first
+                )
             } else {
                 format!("{:02}", i + 1)
             };
@@ -1270,11 +1299,11 @@ impl Desk {
                     }))
                     .context_menu(move |mut menu, _, _| {
                         for (title, op) in [
-                            ("タイトルを編集", DeckOp::Title),
-                            ("セクション名を編集", DeckOp::Section),
-                            ("複製", DeckOp::Duplicate),
-                            ("新しいスライド", DeckOp::New),
-                            ("削除", DeckOp::Delete),
+                            (tr!("deck-edit-title"), DeckOp::Title),
+                            (tr!("deck-section"), DeckOp::Section),
+                            (tr!("deck-duplicate"), DeckOp::Duplicate),
+                            (tr!("deck-new"), DeckOp::New),
+                            (tr!("deck-delete"), DeckOp::Delete),
                         ] {
                             let owner = owner.clone();
                             menu =
@@ -1303,19 +1332,27 @@ impl Desk {
             .border_color(rgb(LINE))
             .child(
                 row("slide-heading")
-                    .child(label(format!("スライド   {}", list.len())).font_semibold())
+                    .child(label(tr!("deck-slides-count", count = list.len())).font_semibold())
                     .child(div().flex_1())
-                    .child(btn("switch-library", "目次", false, cx, |s, _, _| {
-                        s.navigator.ribbon.library = true
-                    })),
+                    .child(btn(
+                        "switch-library",
+                        tr!("deck-contents"),
+                        false,
+                        cx,
+                        |s, _, _| s.navigator.ribbon.library = true,
+                    )),
             )
             .child(col)
             .child(
                 row("mini-options")
                     .child(self.insert_tile("＋", Item::Slide, cx))
-                    .child(btn("mini-copy", "複製", false, cx, |s, w, cx| {
-                        s.current_slide(DeckOp::Duplicate, w, cx)
-                    }))
+                    .child(btn(
+                        "mini-copy",
+                        tr!("deck-duplicate"),
+                        false,
+                        cx,
+                        |s, w, cx| s.current_slide(DeckOp::Duplicate, w, cx),
+                    ))
                     .child(btn("mini-up", "↑", false, cx, move |s, w, cx| {
                         s.current_slide(DeckOp::Move(here.saturating_sub(1)), w, cx)
                     }))
@@ -1347,8 +1384,8 @@ impl Desk {
         };
         if self.navigator.ribbon.layers {
             col = col
-                .child(section("選択ウィンドウ"))
-                .child(label("手前から順に表示"));
+                .child(section(tr!("deck-selection-pane")))
+                .child(label(tr!("deck-reveal")));
             for (i, name, picked, locked) in p.layers(cx) {
                 col = col.child(
                     h_flex()
@@ -1383,13 +1420,13 @@ impl Desk {
             }
             col = col
                 .child(tools(vec![
-                    ("ロック／解除", Lock),
-                    ("前面", Layer(true)),
-                    ("背面", Layer(false)),
+                    (tr!("deck-toggle-lock"), Lock),
+                    (tr!("deck-front"), Layer(true)),
+                    (tr!("deck-back"), Layer(false)),
                 ]))
                 .child(btn(
                     "r-back-prop",
-                    "書式に戻る",
+                    tr!("deck-return-format"),
                     true,
                     cx,
                     |s, _, _| s.navigator.ribbon.layers = false,
@@ -1398,13 +1435,16 @@ impl Desk {
             if let Some(kind) = p.compact_kind() {
                 if kind == "wire" {
                     col = col
-                        .child(section("線の書式"))
+                        .child(section(tr!("deck-line-format")))
                         .child(label(p.selection_label()))
-                        .child(tools(vec![("接続解除", Detach), ("反転", Reverse)]))
                         .child(tools(vec![
-                            ("矢印", Wire(1)),
-                            ("抑制", Wire(2)),
-                            ("破線", Wire(3)),
+                            (tr!("deck-disconnect"), Detach),
+                            (tr!("deck-reverse"), Reverse),
+                        ]))
+                        .child(tools(vec![
+                            (tr!("deck-arrow"), Wire(1)),
+                            (tr!("deck-inhibit"), Wire(2)),
+                            (tr!("deck-dashed"), Wire(3)),
                         ]))
                         .child(tools(vec![
                             ("1 pt", Attribute("line", "1")),
@@ -1413,49 +1453,51 @@ impl Desk {
                         ]))
                         .child(btn(
                             "prop-wire-color",
-                            "線の色…",
+                            tr!("deck-line-picker"),
                             false,
                             cx,
                             |s, w, cx| s.value_dialog(1, w, cx),
                         ))
-                        .child(label("端をドラッグしてつなぐ"))
-                        .child(label("中央で自由移動"));
+                        .child(label(tr!("deck-attach-end")))
+                        .child(label(tr!("deck-move-line")));
                 } else {
                     let grid = kind == "table";
                     if grid {
                         col = col
-                            .child(section("セルの書式"))
+                            .child(section(tr!("deck-cell-format")))
                             .child(label(p.selection_label()))
                             .child(tools(vec![
-                                ("行", Scope(1)),
-                                ("列", Scope(2)),
-                                ("表全体", Scope(3)),
+                                (tr!("deck-row"), Scope(1)),
+                                (tr!("deck-column"), Scope(2)),
+                                (tr!("deck-whole-table"), Scope(3)),
                             ]))
                     } else {
-                        col = col.child(section("図形の書式")).child(tools(vec![
-                            ("四角", Attribute("shape", "\"rect\"")),
-                            ("角丸", Attribute("shape", "\"round\"")),
-                            ("楕円", Attribute("shape", "\"ellipse\"")),
-                        ]))
+                        col = col
+                            .child(section(tr!("deck-shape-format")))
+                            .child(tools(vec![
+                                (tr!("deck-square"), Attribute("shape", "\"rect\"")),
+                                (tr!("deck-rounded"), Attribute("shape", "\"round\"")),
+                                (tr!("deck-ellipse"), Attribute("shape", "\"ellipse\"")),
+                            ]))
                     }
                     col = col
-                        .child(btn(
-                            "prop-fill",
-                            "塗りつぶし…",
-                            false,
-                            cx,
-                            |s, w, cx| s.value_dialog(2, w, cx),
-                        ))
+                        .child(btn("prop-fill", tr!("deck-fill"), false, cx, |s, w, cx| {
+                            s.value_dialog(2, w, cx)
+                        }))
                         .child(tools(vec![
-                            ("透明", Attribute("fill", "\"none\"")),
-                            ("白", Attribute("fill", "\"white\"")),
-                            ("薄緑", Attribute("fill", "\"mint\"")),
+                            (tr!("deck-transparent"), Attribute("fill", "\"none\"")),
+                            (tr!("deck-white"), Attribute("fill", "\"white\"")),
+                            (tr!("deck-mint"), Attribute("fill", "\"mint\"")),
                         ]))
-                        .child(section(if grid { "罫線" } else { "枠線" }))
+                        .child(section(if grid {
+                            tr!("deck-border")
+                        } else {
+                            tr!("deck-outline")
+                        }))
                         .child(tools(vec![
-                            ("なし", Attribute("stroke", "\"none\"")),
-                            ("濃紺", Attribute("stroke", "\"navy\"")),
-                            ("濃緑", Attribute("stroke", "\"teal\"")),
+                            (tr!("deck-none"), Attribute("stroke", "\"none\"")),
+                            (tr!("deck-navy"), Attribute("stroke", "\"navy\"")),
+                            (tr!("deck-dark-green"), Attribute("stroke", "\"teal\"")),
                         ]))
                         .child(tools(vec![
                             ("1 pt", Attribute("line", "1")),
@@ -1465,36 +1507,40 @@ impl Desk {
                     if grid {
                         col = col
                             .child(tools(vec![
-                                ("結合", GridEdit("merge")),
-                                ("分割", GridEdit("split")),
+                                (tr!("deck-merge"), GridEdit("merge")),
+                                (tr!("deck-split"), GridEdit("split")),
                             ]))
                             .child(tools(vec![
-                                ("行を追加", GridEdit("addrow")),
-                                ("行を削除", GridEdit("delrow")),
+                                (tr!("deck-add-row"), GridEdit("addrow")),
+                                (tr!("deck-delete-row"), GridEdit("delrow")),
                             ]))
                             .child(tools(vec![
-                                ("列を追加", GridEdit("addcol")),
-                                ("列を削除", GridEdit("delcol")),
+                                (tr!("deck-add-column"), GridEdit("addcol")),
+                                (tr!("deck-delete-column"), GridEdit("delcol")),
                             ]))
                             .child(tools(vec![
-                                ("行高 −", RowHeight(-2)),
-                                ("行高 ＋", RowHeight(2)),
+                                (tr!("deck-shorter"), RowHeight(-2)),
+                                (tr!("deck-taller"), RowHeight(2)),
                             ]))
                     }
                 }
                 col = col.child(line())
             }
             col = col
-                .child(section(&format!(
-                    "{}　{count} 個",
-                    p.inspector(cx).map(|v| v.0).unwrap_or("選択中")
+                .child(section(&tr!(
+                    "deck-selected-count",
+                    kind = p
+                        .inspector(cx)
+                        .map(|v| v.0.label())
+                        .unwrap_or(tr!("deck-selected")),
+                    count = count
                 )))
                 .child(btn(
                     "r-unit",
                     if self.navigator.ribbon.cm {
-                        "寸法　cm ▾"
+                        tr!("deck-units-cm")
                     } else {
-                        "寸法　pt ▾"
+                        tr!("deck-units-pt")
                     },
                     false,
                     cx,
@@ -1503,13 +1549,13 @@ impl Desk {
                 .child(btn(
                     "r-bounds",
                     if self.navigator.ribbon.cm {
-                        format!(
-                            "幅 {:.2}　高さ {:.2}",
-                            r.w as f32 * 2.54 / 72.,
-                            r.h as f32 * 2.54 / 72.
+                        tr!(
+                            "deck-dimensions",
+                            width = format!("{:.2}", r.w as f32 * 2.54 / 72.),
+                            height = format!("{:.2}", r.h as f32 * 2.54 / 72.)
                         )
                     } else {
-                        format!("幅 {}　高さ {}", r.w, r.h)
+                        tr!("deck-dimensions", width = r.w, height = r.h)
                     },
                     false,
                     cx,
@@ -1525,42 +1571,45 @@ impl Desk {
                     format!("X {}　Y {}", r.x, r.y)
                 }))
                 .child(tools(vec![
-                    ("編集", Edit),
-                    ("複製", Duplicate),
-                    ("削除", Delete),
+                    (tr!("deck-edit"), Edit),
+                    (tr!("deck-duplicate"), Duplicate),
+                    (tr!("deck-delete"), Delete),
                 ]))
                 .child(line())
-                .child(section("整列"))
+                .child(section(tr!("deck-align")))
                 .child(tools(vec![
-                    ("左", Align(0, 0)),
-                    ("中央", Align(0, 1)),
-                    ("右", Align(0, 2)),
-                    ("上", Align(1, 0)),
-                    ("上下中央", Align(1, 1)),
-                    ("下", Align(1, 2)),
+                    (tr!("deck-left"), Align(0, 0)),
+                    (tr!("deck-center"), Align(0, 1)),
+                    (tr!("deck-right"), Align(0, 2)),
+                    (tr!("deck-top"), Align(1, 0)),
+                    (tr!("deck-middle"), Align(1, 1)),
+                    (tr!("deck-bottom"), Align(1, 2)),
                 ]))
-                .child(tools(vec![("横均等", Space(0)), ("縦均等", Space(1))]))
-                .child(line())
-                .child(section("重なり・グループ"))
                 .child(tools(vec![
-                    ("前面", Layer(true)),
-                    ("背面", Layer(false)),
-                    ("まとめる", Group(true)),
-                    ("解除", Group(false)),
+                    (tr!("deck-horizontal"), Space(0)),
+                    (tr!("deck-vertical"), Space(1)),
+                ]))
+                .child(line())
+                .child(section(tr!("deck-layers")))
+                .child(tools(vec![
+                    (tr!("deck-front"), Layer(true)),
+                    (tr!("deck-back"), Layer(false)),
+                    (tr!("deck-group-selection"), Group(true)),
+                    (tr!("deck-ungroup"), Group(false)),
                 ]));
             if let Some((kind, f, mode, locked)) = p.inspector(cx) {
                 col = col.child(tool(
                     "p-lock",
                     if locked {
-                        "ロック解除"
+                        tr!("deck-unlock")
                     } else {
-                        "ロック"
+                        tr!("deck-lock")
                     },
                     Lock,
                     locked,
                     cx,
                 ));
-                if kind == "文字の書式" || kind == "テーブル" {
+                if kind == board::ObjectKind::Text || kind == board::ObjectKind::Table {
                     col = col
                         .child(line())
                         .child(section(&format!("{}　{} pt", f.family(), f.pt)))
@@ -1581,68 +1630,71 @@ impl Desk {
                                     |s, w, cx| s.value_dialog(1, w, cx),
                                 )),
                         );
-                    if kind == "文字の書式" {
+                    if kind == board::ObjectKind::Text {
                         for (m, name) in [
-                            (1, "文字に合わせる"),
-                            (2, "幅を固定・自動高さ"),
-                            (3, "枠を固定"),
+                            (1, tr!("deck-fit-text")),
+                            (2, tr!("deck-auto-height")),
+                            (3, tr!("deck-pin-box")),
                         ] {
                             col =
                                 col.child(tool(&format!("p-fit-{m}"), name, Fit(m), mode == m, cx))
                         }
                     } else {
-                        col = col.child(tools(vec![("列幅 −", Column(-4)), ("列幅 ＋", Column(4))]))
+                        col = col.child(tools(vec![
+                            (tr!("deck-narrower"), Column(-4)),
+                            (tr!("deck-wider"), Column(4)),
+                        ]))
                     }
                 }
             }
             if let Some((img, angle, crop, rotate)) = p.selected_kind(cx) {
                 if rotate {
                     col = col
-                        .child(section(&format!("回転　{angle}°")))
+                        .child(section(&tr!("deck-rotation", angle = angle)))
                         .child(tools(vec![
-                            ("左 15°", Rotate(-15)),
-                            ("右 15°", Rotate(15)),
-                            ("戻す", Rotate(-angle)),
+                            (tr!("deck-rotate-left-step"), Rotate(-15)),
+                            (tr!("deck-rotate-right-step"), Rotate(15)),
+                            (tr!("deck-undo"), Rotate(-angle)),
                         ]));
                 }
                 if img {
                     col = col
-                        .child(section(&format!("トリミング　四辺 {crop}%")))
+                        .child(section(&tr!("deck-crop", crop = crop)))
                         .child(tools(vec![
                             ("−5%", Crop(-5)),
                             ("＋5%", Crop(5)),
-                            ("原寸", Crop(-45)),
+                            (tr!("deck-actual-size"), Crop(-45)),
                         ]));
                 }
             }
             if count == 2 {
-                col = col.child(section("接続線")).child(tools(vec![
+                col = col.child(section(tr!("deck-connector"))).child(tools(vec![
                     ("→", Connect(1)),
                     ("⊣", Connect(2)),
-                    ("破線", Connect(3)),
+                    (tr!("deck-dashed"), Connect(3)),
                 ]))
             }
         } else {
             col = col
-                .child(section("スライド"))
+                .child(section(tr!("deck-slide")))
                 .child(label(format!("{} × {} pt", self.sheet.0, self.sheet.1)))
                 .child(btn(
                     "r-title",
-                    "タイトルを編集",
+                    tr!("deck-edit-title"),
                     false,
                     cx,
                     |s, w, cx| s.current_slide(DeckOp::Title, w, cx),
                 ))
-                .child(section("挿入"))
+                .child(section(tr!("deck-insert")))
                 .child(
                     h_flex().flex_wrap().children(
                         [
-                            ("テキスト枠", Item::Text),
-                            ("画像", Item::Image),
-                            ("数式", Item::Formula),
-                            ("四角", Item::Rect),
-                            ("円", Item::Circle),
-                            ("線", Item::Line),
+                            (tr!("deck-text-box"), Item::Text),
+                            (tr!("deck-image"), Item::Image),
+                            (tr!("deck-math"), Item::Formula),
+                            (tr!("deck-square"), Item::Rect),
+                            (tr!("deck-circle"), Item::Circle),
+                            (tr!("deck-stroke"), Item::Line),
                         ]
                         .into_iter()
                         .map(|(k, i)| {
@@ -1657,22 +1709,22 @@ impl Desk {
                     ),
                 )
                 .child(line())
-                .child(section("紙面での操作"));
+                .child(section(tr!("deck-paper-controls")));
             for hint in [
-                "クリックで選択",
-                "ダブルクリックで編集",
-                "Shift ＋ クリックで複数選択",
-                "余白をドラッグして囲む",
-                "⌘D  複製　 ⌘G  グループ化",
-                "⌘ ＋ クリックでリンクへ",
+                tr!("deck-select"),
+                tr!("deck-double-click"),
+                tr!("deck-multi-select"),
+                tr!("deck-marquee"),
+                tr!("deck-shortcuts"),
+                tr!("deck-link-hint"),
             ] {
                 col = col.child(label(hint))
             }
         }
         col = col.child(line()).child(
             h_flex()
-                .child(tool("p-grid", "グリッド", Grid, grid, cx))
-                .child(tool("p-snap", "吸着", Snap, snap, cx)),
+                .child(tool("p-grid", tr!("deck-grid"), Grid, grid, cx))
+                .child(tool("p-snap", tr!("deck-snap"), Snap, snap, cx)),
         );
         v_flex()
             .h_full()
@@ -1685,18 +1737,22 @@ impl Desk {
                     .child(btn(
                         "r-list",
                         if self.navigator.ribbon.layers {
-                            "‹ 書式"
+                            tr!("deck-format-back")
                         } else {
-                            "選択一覧"
+                            tr!("deck-selection-list")
                         },
                         self.navigator.ribbon.layers,
                         cx,
                         |s, _, _| s.navigator.ribbon.layers ^= true,
                     ))
                     .child(div().flex_1())
-                    .child(btn("r-resources", "資料 ›", false, cx, |s, _, cx| {
-                        s.ribbon_reference(cx)
-                    })),
+                    .child(btn(
+                        "r-resources",
+                        tr!("deck-materials"),
+                        false,
+                        cx,
+                        |s, _, cx| s.ribbon_reference(cx),
+                    )),
             )
             .child(col)
             .into_any_element()
@@ -1715,11 +1771,15 @@ impl Desk {
         col = col.child(
             h_flex()
                 .flex_none()
-                .child(label("配布用一覧　各スライドの最終段階"))
+                .child(label(tr!("deck-final-steps")))
                 .child(div().flex_1())
-                .child(btn("r-normal", "編集に戻る", true, cx, |s, _, _| {
-                    s.navigator.ribbon.handout = false
-                })),
+                .child(btn(
+                    "r-normal",
+                    tr!("deck-back-edit"),
+                    true,
+                    cx,
+                    |s, _, _| s.navigator.ribbon.handout = false,
+                )),
         );
         for (i, (_, end, title)) in p.slide_list().into_iter().enumerate() {
             let index = end - 1;
@@ -1778,14 +1838,14 @@ impl Desk {
         let note = p
             .slide_data(cx)
             .and_then(|(s, list)| list.get(here)?.notes.clone().map(|r| s[r].to_string()))
-            .unwrap_or("クリックして発表者ノートを追加".into());
+            .unwrap_or(tr!("deck-add-notes").into());
         let expanded = self.navigator.ribbon.expanded;
         let mut d = row("notes-bar").child(btn(
             "r-expand",
             if expanded {
-                "⌄ ノート"
+                tr!("deck-notes-down")
             } else {
-                "⌃ ノート"
+                tr!("deck-notes-up")
             },
             false,
             cx,
@@ -1804,7 +1864,11 @@ impl Desk {
         }
         if let Some((a, b, _)) = slides.get(here) {
             if b - a > 1 {
-                d = d.child(label(format!("段階 {} / {}", self.page - a + 1, b - a)))
+                d = d.child(label(tr!(
+                    "deck-step",
+                    index = self.page - a + 1,
+                    total = b - a
+                )))
             }
         }
         d = d
@@ -1856,20 +1920,20 @@ impl Desk {
             return;
         };
         let (name, initial) = match what {
-            0 => ("文字サイズ　6～96 pt", f.pt.to_string()),
+            0 => (tr!("deck-font-size-range"), f.pt.to_string()),
             1 => (
                 if paper.compact_kind() == Some("wire") {
-                    "線の色　#RRGGBB / R,G,B"
+                    tr!("deck-line-prompt")
                 } else {
-                    "文字色　#RRGGBB または R,G,B"
+                    tr!("deck-font-color-prompt")
                 },
                 format!("#{:06X}", f.ink.unwrap_or(0x232f3a)),
             ),
             _ => (
                 match paper.compact_kind() {
-                    Some("table") => "セルの塗りつぶし　#RRGGBB / R,G,B",
-                    Some("shape") => "図形の塗りつぶし　#RRGGBB / R,G,B",
-                    _ => "文字の背景色　#RRGGBB / R,G,B",
+                    Some("table") => tr!("deck-cell-color-prompt"),
+                    Some("shape") => tr!("deck-shape-fill-prompt"),
+                    _ => tr!("deck-highlight-prompt"),
                 },
                 format!("#{:06X}", f.fill.unwrap_or(0xf2f2f2)),
             ),
@@ -1900,9 +1964,9 @@ impl Desk {
         };
         self.prompt_patch(
             if cm {
-                "X, Y, 幅, 高さ （cm）"
+                tr!("deck-bounds-cm")
             } else {
-                "X, Y, 幅, 高さ （pt）"
+                tr!("deck-bounds-pt")
             },
             initial,
             text(&self.source, cx).into(),
@@ -1943,7 +2007,7 @@ impl Desk {
         let initial = format!("{pt}\n#{:06X}", face.ink.unwrap_or(0x163652));
         let doc = s.clone();
         self.prompt_patch(
-            "タイトルマスター　1行目に pt、2行目に色。個別に変更した見出しは維持",
+            tr!("deck-master-prompt"),
             initial,
             s,
             move |v| {
