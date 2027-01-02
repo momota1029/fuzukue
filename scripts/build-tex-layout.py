@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "f3daafc6f045ec4ce2bb0b1bdaeed64cbdce592a"
+REVISION = "a1edb0c7e0bb628c06eeda718c25113eddeec3e8"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",

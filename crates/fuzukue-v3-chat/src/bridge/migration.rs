@@ -5834,6 +5834,24 @@ Outside the group.
     }
 
     #[test]
+    fn trailing_blank_after_exported_display_does_not_start_a_paragraph() -> Result<()> {
+        for class in ["amsart", "article", "jsarticle"] {
+            let source = format!(
+                "\\documentclass{{{class}}}\n\\usepackage{{amsmath,amssymb}}\n\\begin{{document}}\n\
+                 A display.\n\\begin{{equation*}}\n  \\widehat{{A(n)}}\n\\end{{equation*}}\n\n\
+                 % end of the manuscript\n\\end{{document}}"
+            );
+            let doc = normalize::Document::parse(&source, false)?;
+            assert!(
+                !doc.markers.iter().any(|m| m == r"\new_paragraph()"),
+                "{class}: {:?}",
+                doc.markers
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn article_display_paragraphs_distinguish_a_blank_line_from_a_continuation() -> Result<()> {
         for package in ["", r"\usepackage{xeCJK}"] {
             let input = r"\documentclass{article}

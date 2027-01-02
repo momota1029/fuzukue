@@ -2553,10 +2553,14 @@ impl Document {
                     && command(t.trim_start())
                         .is_some_and(|(s, _)| matches!(s, "smallskip" | "medskip" | "bigskip"));
                 if track_paragraph
-                    && jsclasses::new_paragraph(t)
                     && (!before_slide_skip || self.stock_deck() && l == r"\begin{equation*}")
                 {
-                    self.display_paragraph();
+                    // The exporter leaves a blank line before \end{document}.
+                    // There is no following paragraph to signal on reimport.
+                    let (new, rest) = jsclasses::after_block(t);
+                    if new && !rest.starts_with(r"\end{document}") {
+                        self.display_paragraph();
+                    }
                 }
                 if display
                     && !t.trim_start_matches([' ', '\t']).is_empty()
