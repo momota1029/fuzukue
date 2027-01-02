@@ -1771,6 +1771,17 @@ nav-study-compare = 非表示を解除すると比較できます
 nav-proofreading = 校正待ち
 
 rail-unsaved = 「{ $file }」に未保存の編集かコメントがあります。タブに戻って保存してください。
+rail-method = Method（原稿・証明・実装）
+method-choose = 実装を選ぶ
+method-close = 実装を閉じる
+method-back = 原稿に戻る
+method-error = 実装の読み込みに失敗しました。2 MiB 以内の UTF-8 テキストを選んでください。
+method-help = 原稿に // step: ID を書き、実装に同じ ID を付けると、その箇所を並べて表示できます。
+method-snapshot = 選んだ時点の実装（読み取り専用）
+method-ambiguous = 同じ ID が複数あります
+method-missing = 対応する ID がありません
+method-proof = 原稿・証明
+method-follow = 実装から原稿へ
 rail-bottom = 下に横並び
 rail-hidden = 非表示
 rail-open-as = 同じ原稿を開く

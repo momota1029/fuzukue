@@ -55,6 +55,8 @@ macro_rules! icon {
     };
 }
 mod activity;
+mod method;
+pub(super) use method::Method;
 mod article;
 pub(crate) use article::Article;
 mod guide;
@@ -163,7 +165,11 @@ impl Desk {
                     || key.key == "escape" && w.focused(cx).is_none())
             {
                 let _ = desk.update(cx, |this, cx| {
-                    if this.foreground && this.rename.is_none() && this.reading_key(key, w, cx) {
+                    if this.foreground
+                        && !this.method_open
+                        && this.rename.is_none()
+                        && this.reading_key(key, w, cx)
+                    {
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -183,7 +189,7 @@ impl Desk {
                     let _ = desk.update(cx, |this, cx| {
                         if this.foreground
                             && !this.paper.read(cx).composing()
-                            && number <= this.visible_apps().len()
+                            && number <= this.activity_count()
                         {
                             this.activity_shortcut(number, w, cx);
                             cx.stop_propagation();
@@ -208,6 +214,9 @@ impl Desk {
                 return;
             }
             let _ = desk.update(cx, |this, cx| {
+                if this.method_open {
+                    return;
+                }
                 if this.foreground && key.key == "o" && this.office.enabled {
                     this.toggle_office(w, cx);
                     cx.stop_propagation();
@@ -2928,6 +2937,19 @@ fn symbol(
 }
 impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.method_open && (self.file != self.method.manuscript || !self.method_available()) {
+            self.method_open = false;
+        }
+        if self.method_open {
+            return v_flex()
+                .id("v3-desk")
+                .size_full()
+                .bg(rgb(PAPER))
+                .text_size(px(14.))
+                .text_color(rgb(INK))
+                .child(self.title(w, cx))
+                .child(self.with_activities(self.method_view(cx), w, cx));
+        }
         if self.office.open {
             return v_flex()
                 .id("v3-desk")

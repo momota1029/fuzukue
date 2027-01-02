@@ -1780,6 +1780,17 @@ nav-study-compare = Turn off study masks to compare
 nav-proofreading = Proofreading queue
 
 rail-unsaved = Return to “{ $file }” to save the pending edit or comment.
+rail-method = Method · manuscript, proof and code
+method-choose = Choose code
+method-close = Close code
+method-back = Back to manuscript
+method-error = Choose a UTF-8 text file of at most 2 MiB.
+method-help = Mark a proof with // step: ID and use the same ID in the implementation to navigate both.
+method-snapshot = Code snapshot (read only)
+method-ambiguous = Ambiguous step ID
+method-missing = No matching ID
+method-proof = Manuscript and proof
+method-follow = From code to proof
 rail-bottom = Show along bottom
 rail-hidden = Hidden
 rail-open-as = Open this manuscript in
