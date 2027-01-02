@@ -43,6 +43,13 @@ fn last(doc: &Conversation) -> Option<&Turn> {
         .rev()
         .find(|t| ordinary(t) && t.phase != Phase::Failed)
 }
+fn command_text(msg: &str) -> &str {
+    match msg.trim() {
+        "今回はAstraで" | "今回はAstraでお願い" => "once astra",
+        "この作業中はAstra主導で" | "Solに実装させてAstraで確認して" => "lead",
+        s => s.strip_prefix("/ai").unwrap_or(s).trim(),
+    }
+}
 pub fn previous(doc: &Conversation) -> Option<Trace> {
     // Do not resurrect an improvement mode that was cancelled or
     // selected for just one turn. Only the human side can set an override.
@@ -51,7 +58,7 @@ pub fn previous(doc: &Conversation) -> Option<Trace> {
         if ordinary(turn) {
             let mut trace = turn.trace.clone()?;
             for earlier in turns.take_while(|t| !ordinary(t)) {
-                if earlier.message.trim().starts_with("/ai once ") {
+                if command_text(&earlier.message).starts_with("once ") {
                     trace.improve = Improve::Off;
                     break;
                 }
@@ -59,8 +66,8 @@ pub fn previous(doc: &Conversation) -> Option<Trace> {
             return Some(trace);
         }
         if matches!(
-            turn.message.trim(),
-            "/ai off" | "/ai auto" | "/ai default" | "/ai once off"
+            command_text(&turn.message),
+            "off" | "auto" | "default" | "once off" | "once auto"
         ) {
             return None;
         }
@@ -68,16 +75,14 @@ pub fn previous(doc: &Conversation) -> Option<Trace> {
     None
 }
 pub fn command(doc: &mut Conversation, base: &Routing, msg: &str) -> String {
-    let cmd = match msg.trim() {
-        "今回はAstraで" | "今回はAstraでお願い" => "once astra",
-        "この作業中はAstra主導で" | "Solに実装させてAstraで確認して" => "lead",
-        s => s.trim_start_matches("/ai").trim(),
-    };
+    let cmd = command_text(msg);
     let mut r = doc.ai.clone().unwrap_or_else(|| base.clone());
     let once = cmd.starts_with("once ");
     let action = cmd.strip_prefix("once ").unwrap_or(cmd);
     let mut notice = String::new();
-    match action {
+    // Only routing choices accept "once". Never clear persistent notes,
+    // ratings or room settings for a one-turn request.
+    match cmd {
         "stats" | "log" => return stats(doc, action == "log"),
         "bad" | "good" => {
             let Some(t) = doc
@@ -108,10 +113,10 @@ pub fn command(doc: &mut Conversation, base: &Routing, msg: &str) -> String {
             doc.markers.clear();
             notice = "この対話の固定メモを解除しました。".into();
         }
-        _ if action.starts_with("pin ")
-            || action.starts_with("todo ")
-            || action.starts_with("issue ")
-            || action.starts_with("done ") =>
+        _ if cmd.starts_with("pin ")
+            || cmd.starts_with("todo ")
+            || cmd.starts_with("issue ")
+            || cmd.starts_with("done ") =>
         {
             let (kind, body) = action.split_once(' ').unwrap();
             if body.trim().is_empty() || body.len() > 1024 {
@@ -377,6 +382,38 @@ mod tests {
             last.0.contains("この仮定") && last.1.starts_with("冒頭") && last.1.ends_with("末尾")
         );
         assert!(h.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>() <= 100 * 1024);
+    }
+    #[test]
+    fn one_turn_controls_cannot_erase_room_state_or_revive_repairs() {
+        let mut doc = Conversation::default();
+        let prefs = Routing::default();
+        command(&mut doc, &prefs, "/ai pin 重要");
+        command(&mut doc, &prefs, "/ai repair");
+        for msg in ["/ai once clear", "/ai once default", "/ai once done 重要"] {
+            assert!(command(&mut doc, &prefs, msg).contains("未対応"));
+            assert!(doc.markers.contains_key("重要"));
+            assert_eq!(doc.ai.as_ref().unwrap().improve, Improve::Repair);
+        }
+        doc.turns.push(Turn {
+            message: "調査".into(),
+            trace: Some(Trace {
+                improve: Improve::Repair,
+                ..Default::default()
+            }),
+            phase: Phase::Done,
+            ..Default::default()
+        });
+        assert_eq!(previous(&doc).unwrap().improve, Improve::Repair);
+        for msg in ["/ai  off", "/ai once auto", "/ai   default"] {
+            command(&mut doc, &prefs, msg);
+            doc.turns.push(Turn {
+                message: msg.into(),
+                phase: Phase::Done,
+                ..Default::default()
+            });
+            assert!(previous(&doc).is_none());
+            doc.turns.pop();
+        }
     }
     #[test]
     fn commands_are_local_and_cannot_be_quoted_or_persisted_by_an_answer() {
