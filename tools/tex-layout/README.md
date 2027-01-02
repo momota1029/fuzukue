@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/1c0b1d6be56fddf86480e56b9ff8454b93fdeb4d) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yuami（旧 Yulang）](https://github.com/momota1029/yuami/tree/7ae766fa834287ac6450ed6dafe3f1c035441b45) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yuami のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yuami の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -40,6 +40,8 @@ TeX の段落が行内数式だけのとき、移行先では `\in_text[$ x_i $]
 原稿には例えば `sqrt(matrix(a; b; c; d))` と書く。組み立てた記号も PDF の文字列では一つの根号に対応する。和文の js 系では、添字内の分数線や根号の太さをページ拡大前の書体サイズから決める。添字で伸縮する括弧や根号は、本文サイズまでの通常字形を試してから、拡大用の書体に移る。行列の各セルは本文の数式サイズで組み、行列全体は添字の数式軸にそろえる。
 
 補助書体 1.004 以降は、TeX Live に `amsfonts/symbols` と `amsfonts/euler` があれば、AMS 記号、黒板太字、フラクトゥールの 5・7・10 pt 用の字形も取り込む。例えば `sqrt(r_(bb(K))n slash 2)` の添字と `frak(g)` の本文では、それぞれの大きさに合う字形を使う。旧版の補助書体でも未収録の字形には従来の数式書体を使える。
+
+補助書体 1.005 では、太字の数式に Computer Modern の太字ローマン体（CMBX）と太字数式イタリック体（CMMIB）を追加した。例えば TeX の `\bm{v^+(z,w)}` では上付きのプラス記号に CMBX、コンマに CMMIB を使う。数式中の文字コードは変えず、本文と添字で字形を選ぶ。該当する太字が未収録の補助書体では、記号の太字用の送り幅を保って従来の字形を使う。
 
 長い式の上の帽子とチルダは `widehat(A(n))`、`widetilde(M(n))` と書く。`amsart` の既定や `amsfonts`・`amssymb` を読み込む原稿では設定を省略する。`amsmath` だけを読み込む場合や `amsart` で `noamsfonts` を指定した場合は、該当する数式があれば `article(amsfonts=false, manuscript::get())` のように元の文書クラスに設定を加える。TeX への再出力では使った記号だけ LaTeX 標準の定義に戻す。
 

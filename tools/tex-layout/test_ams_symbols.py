@@ -37,6 +37,31 @@ class MathFaces(unittest.TestCase):
             slots = [base + i for _, base in math_faces(directory) for i in range(128)]
             self.assertEqual(len(slots), len(set(slots)))
 
+    def test_optional_bold_math_is_appended_with_fixed_addresses(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "cm"
+            extra = Path(root) / "cmextra"
+            symbols = Path(root) / "symbols"
+            for folder in (directory, extra, symbols):
+                folder.mkdir()
+            (symbols / "msbm10.pfb").touch()
+            previous = list(math_faces(directory))
+            (directory / "cmmib12.pfb").touch()
+            (extra / "cmmib12.pfb").touch()
+            # A missing design or family must not shift later addresses.
+            added = []
+            for path, base in [
+                (directory / "cmbx12.pfb", 0xF2600),
+                (directory / "cmmib10.pfb", 0xF2580),
+                (extra / "cmmib7.pfb", 0xF2280),
+                (directory / "cmbx7.pfb", 0xF2200),
+                (extra / "cmmib5.pfb", 0xF2080),
+                (directory / "cmbx5.pfb", 0xF2000),
+            ]:
+                path.touch()
+                added.insert(0, (path, base))
+                self.assertEqual(list(math_faces(directory)), previous + added)
+
     @unittest.skipUnless(os.environ.get("TEX_SYMBOLS"), "requires a --math build and TeX Live")
     def test_math_metrics_and_coordinates(self):
         from fontTools.pens.recordingPen import RecordingPen

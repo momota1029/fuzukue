@@ -72,6 +72,13 @@ def math_faces(directory):
                 # LaTeX uses cmsy10 scaled up at 12 pt.
                 continue
             yield directory / f"{family}{points}.pfb", 0xF0000 + 512 * design + 128 * face
+        # The fourth CM family is bold OMS. Like cmsy, the 12 pt
+        # design uses a scaled 10 pt font. Small designs are optional.
+        if points < 12:
+            folder = directory if points == 10 else directory.parent / "cmextra"
+            font = folder / f"cmbsy{points}.pfb"
+            if font.is_file():
+                yield font, 0xF0180 + 512 * design
     # Keep the TeX origin near the top of each delimiter or integral.
     # Minimal AMSFonts installations may lack the smaller OMX designs.
     yield directory / "cmex10.pfb", 0xF1000
@@ -87,6 +94,19 @@ def math_faces(directory):
             font = directory.parent / folder / f"{family}{points}.pfb"
             if font.is_file():
                 yield font, 0xF1200 + 512 * design + 128 * face
+    # Append bold OT1 and OML after all existing faces to retain glyph IDs.
+    # LaTeX scales cmmib10 for 12 pt. Reserve that slot even if an
+    # installation provides a nonstandard cmmib12.
+    for design, points in enumerate((5, 6, 7, 8, 9, 10, 12)):
+        base = 0xF2000 + 256 * design
+        roman = directory / f"cmbx{points}.pfb"
+        if roman.is_file():
+            yield roman, base
+        if points < 12:
+            folder = directory if points == 10 else directory.parent / "cmextra"
+            italic = folder / f"cmmib{points}.pfb"
+            if italic.is_file():
+                yield italic, base + 128
 
 
 def add_math(directory, mapping, outlines, metrics):
@@ -167,7 +187,7 @@ def build(out, license_file=None, font=None, subscripts=False, math=False):
                      outlines, {})
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=850, descent=-250)
-    version = "1.004" if math else "1.001"
+    version = "1.005" if math else "1.001"
     builder.setupNameTable({
         "familyName": family, "styleName": "Regular", "psName": ps_name,
         "fullName": family, "uniqueFontIdentifier": version + ";" + ps_name, "version": "Version " + version,
