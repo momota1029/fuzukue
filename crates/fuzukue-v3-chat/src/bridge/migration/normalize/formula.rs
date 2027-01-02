@@ -2610,7 +2610,8 @@ impl Document {
                                 .contains(|c: char| !c.is_ascii_alphanumeric())) =>
                 {
                     let (body, tail) = group(t).unwrap();
-                    self.math_label(body, depth + 1)?;
+                    let display_text = cmd == "text" && display && !nested && grid.is_empty();
+                    self.styled_math_label(body, depth + 1, display_text)?;
                     s = tail;
                 }
                 "colorbox" if group(t).and_then(|p| group(p.1)).is_some() => {

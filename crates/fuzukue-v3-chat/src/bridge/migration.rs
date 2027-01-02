@@ -3690,6 +3690,24 @@ First.
     }
 
     #[test]
+    fn display_text_keeps_the_limits_of_an_embedded_sum_without_an_extra_space() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\begin{equation}\label{eq:test}
+a=0\quad\text{for every $x>0$ satisfying $\sum_{i=0}^N\kappa_i<1$}
+\end{equation}
+\end{document}",
+            &[
+                r#""for every ""#,
+                r#"" satisfying ""#,
+                "display(sum_(i=0)^N kappa_i<1)",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_math_styles_stay_editable_in_groups_and_alignment_cells() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

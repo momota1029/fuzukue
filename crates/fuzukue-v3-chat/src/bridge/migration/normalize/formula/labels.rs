@@ -143,21 +143,30 @@ impl Document {
         Some((selected?, rest))
     }
 
+    pub(super) fn math_label(&mut self, body: &str, depth: usize) -> Result<()> {
+        self.styled_math_label(body, depth, false)
+    }
+
     // TeX accepts a text command as the entire argument of an unbraced
     // script. Keep all of its runs (including nested math) under the script.
-    pub(super) fn math_label(&mut self, body: &str, depth: usize) -> Result<()> {
+    pub(super) fn styled_math_label(
+        &mut self,
+        body: &str,
+        depth: usize,
+        display: bool,
+    ) -> Result<()> {
         let script = self.text.trim_end().ends_with(['^', '_']);
         if script {
             self.text.push('{');
         }
-        self.math_label_runs(body, depth)?;
+        self.math_label_runs(body, depth, display && !script)?;
         if script {
             self.text.push('}');
         }
         Ok(())
     }
 
-    fn math_label_runs(&mut self, mut body: &str, depth: usize) -> Result<()> {
+    fn math_label_runs(&mut self, mut body: &str, depth: usize, display: bool) -> Result<()> {
         ensure!(depth < 48, "数式注記が深すぎます");
         let mut label = String::new();
         while !body.is_empty() {
@@ -318,9 +327,43 @@ impl Document {
                     _ => (),
                 }
             }
-            if let Some((_, inner, _, tail)) = math(body) {
+            if let Some((left, inner, _, tail)) = math(body) {
+                // amstext's \textdef@ passes the outer display style to
+                // each embedded formula through \everymath. Starting a new
+                // math list also suppresses the Ord–Op glue after the text.
+                let isolate = display
+                    && !label.is_empty()
+                    && matches!(left, "$" | r"\(" | r"\begin{math}")
+                    && command(inner.trim_start()).is_some_and(|(name, _)| {
+                        const LARGE: &[&str] = &[
+                            "sum",
+                            "prod",
+                            "coprod",
+                            "int",
+                            "intop",
+                            "iint",
+                            "iiint",
+                            "iiiint",
+                            "oint",
+                            "bigcup",
+                            "bigcap",
+                            "bigvee",
+                            "bigwedge",
+                            "biguplus",
+                            "bigoplus",
+                            "bigotimes",
+                            "bigodot",
+                        ];
+                        LARGE.contains(&name) && !self.macros.contains_key(name)
+                    });
                 flush(&mut self.text, &mut label);
+                if isolate {
+                    self.atom(" display(");
+                }
                 self.formula_body(inner, depth + 1, MathContext::Argument)?;
+                if isolate {
+                    self.atom(") ");
+                }
                 body = tail;
                 continue;
             }
@@ -353,4 +396,32 @@ impl Document {
         flush(&mut self.text, &mut label);
         Ok(())
     }
+}
+
+#[test]
+fn display_text_isolates_only_embedded_math_starting_with_a_large_operator() -> Result<()> {
+    for (source, expected) in [
+        (r"\[\text{for $x$ with $\sum_i x_i=1$}\]", 1),
+        (r"\[\text{for \(\prod_i x_i\)}\]", 1),
+        (r"\[\text{for $x+\sum_i x_i$}\]", 0),
+        (r"\[\text{for }\sum_i x_i\]", 0),
+        (r"$\text{for $\sum_i x_i$}$", 0),
+        (r"\[a_\text{for $\sum_i x_i$}\]", 0),
+        (r"\[a_{\text{for $\sum_i x_i$}}\]", 0),
+        (r"\[\textstyle\text{for $\sum_i x_i$}\]", 0),
+    ] {
+        let (left, body, right, tail) = math(source).unwrap();
+        assert!(tail.is_empty(), "{source}");
+        let mut doc = Document::default();
+        doc.formula(left, body, right)?;
+        assert_eq!(
+            doc.markers
+                .iter()
+                .filter(|v| v.trim() == "display(")
+                .count(),
+            expected,
+            "{source}"
+        );
+    }
+    Ok(())
 }
