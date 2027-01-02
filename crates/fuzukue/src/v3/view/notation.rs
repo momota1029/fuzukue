@@ -166,39 +166,58 @@ fn notation_edit(
     None
 }
 
+fn candidate(list: &[Range<usize>], selected: Range<usize>, previous: bool) -> Option<usize> {
+    if list.is_empty() {
+        return None;
+    }
+    Some(if previous {
+        list.partition_point(|r| r.end <= selected.start)
+            .checked_sub(1)
+            .unwrap_or(list.len() - 1)
+    } else {
+        list.partition_point(|r| r.start < selected.end) % list.len()
+    })
+}
+
 impl Desk {
-    fn review_math(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn review_math(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.step_math(false, w, cx);
+    }
+    fn step_math(&mut self, previous: bool, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || self.paper.read(cx).composing() {
             return;
         }
         let source = text(&self.source, cx);
-        let from = self.source.read(cx).selected_range().end;
+        let selected = self.source.read(cx).selected_range();
         let list = candidates(&source, &prose(&source));
-        let Some(r) = list
-            .iter()
-            .find(|r| r.start >= from)
-            .or_else(|| list.first())
-        else {
+        let Some(index) = candidate(&list, selected, previous) else {
             self.math_review = None;
             self.status = tr!("nav-math-none").into();
             return;
         };
+        if !self.panes.code() {
+            self.set_panes(Panes::Both, w, cx);
+        }
+        let r = &list[index];
         self.paper.update(cx, |p, cx| p.focus_source(cx));
         self.source_jump = None;
         self.source.update(cx, |e, cx| {
             e.focus(w, cx);
             e.set_selected_range(r.clone(), cx);
         });
-        self.math_review = Some((
-            list.partition_point(|item| item.start < r.start) + 1,
-            list.len(),
-        ));
+        self.math_review = Some((index + 1, list.len(), r.clone()));
         if self.panes == Panes::Both && self.editor_options.click_sync {
             self.request_jump(true, w, cx);
         }
     }
 
-    fn enclose_math(&mut self, numbers: bool, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn enclose_math(&mut self, numbers: bool, w: &mut Window, cx: &mut Cx) {
+        self.apply_notation(numbers, self.editor_options.italic_variables, w, cx)
+    }
+    pub(super) fn italic_selection(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.apply_notation(false, true, w, cx)
+    }
+    fn apply_notation(&mut self, numbers: bool, italic: bool, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx)
             || self.paper.read(cx).composing()
             || !self.conflicts.is_empty()
@@ -209,9 +228,7 @@ impl Desk {
         }
         let src = text(&self.source, cx);
         let span = self.source.read(cx).selected_range();
-        let Some((span, value)) =
-            notation_edit(&src, span, self.editor_options.italic_variables, numbers)
-        else {
+        let Some((span, value)) = notation_edit(&src, span, italic, numbers) else {
             self.status = if numbers {
                 tr!("nav-number-hint")
             } else {
@@ -227,53 +244,178 @@ impl Desk {
             e.replace_range_atomically(span, &value, w, cx);
             e.set_selected_range(at..at, cx);
         });
-        self.math_review = None;
+        if self.math_review.take().is_some() {
+            // Advance only the selection. Every conversion requires a new click.
+            let field = self.source.clone();
+            let after = field.read(cx).text().clone();
+            cx.defer_in(w, move |s, w, cx| {
+                if s.source == field
+                    && s.panes.code()
+                    && s.can_insert(cx)
+                    && ropey::extra::esoterica::ropes_are_instances(
+                        &after,
+                        s.source.read(cx).text(),
+                    )
+                {
+                    s.review_math(w, cx);
+                    cx.notify();
+                }
+            });
+        }
     }
-
+    pub(super) fn italic_option(&self, cx: &Cx) -> AnyElement {
+        btn(
+            "uppercase-style",
+            tr!("nav-math-style"),
+            self.editor_options.italic_variables,
+            cx,
+            |s, _, _| s.change_editor_options(|o| o.italic_variables = !o.italic_variables),
+        )
+    }
     pub(super) fn notation_tools(&self, cx: &Cx) -> impl IntoElement {
-        h_flex()
+        let mut row = h_flex()
             .id("notation-tools")
             .w_full()
             .flex_none()
             .overflow_x_scroll()
             .h(px(36.))
-            .bg(rgb(PAPER))
-            .px_2()
+            .px_1()
             .gap_1()
+            .bg(rgb(PAPER))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .child(btn(
-                "review-math",
-                tr!("nav-math-review"),
-                false,
-                cx,
-                |s, w, cx| s.review_math(w, cx),
-            ))
-            .child(btn(
-                "make-math",
-                tr!("nav-make-math"),
-                false,
-                cx,
-                |s, w, cx| s.enclose_math(false, w, cx),
-            ))
-            .child(btn(
-                "number-system",
-                tr!("nav-numbers"),
-                false,
-                cx,
-                |s, w, cx| s.enclose_math(true, w, cx),
-            ))
-            .child(btn(
-                "uppercase-style",
-                tr!("nav-math-style"),
-                self.editor_options.italic_variables,
-                cx,
-                |s, _, _| s.change_editor_options(|o| o.italic_variables = !o.italic_variables),
-            ))
-            .when_some(self.math_review, |d, (i, n)| {
-                d.child(label(format!("{i}/{n}")))
-            })
+            .border_color(rgb(LINE));
+        if let Some((i, n, _)) = &self.math_review {
+            row = row
+                .child(label(format!("{}  {i}/{n}", tr!("nav-math-review"))).whitespace_nowrap());
+        }
+        for (prev, id, glyph, name) in [
+            (true, "prev-math", "‹", tr!("compact-prev")),
+            (false, "review-math", "›", tr!("compact-next")),
+        ] {
+            row = row.child(
+                div()
+                    .id(id)
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(name).build(w, cx)
+                    })
+                    .child(btn(
+                        &format!("{id}-step"),
+                        glyph,
+                        false,
+                        cx,
+                        move |s, w, cx| s.step_math(prev, w, cx),
+                    )),
+            );
+        }
+        row.child(btn(
+            "make-math",
+            tr!("compact-convert"),
+            true,
+            cx,
+            |s, w, cx| s.enclose_math(false, w, cx),
+        ))
+        .when(self.number_selected(cx), |row| {
+            row.child(btn("number-system", "ℕ", false, cx, |s, w, cx| {
+                s.enclose_math(true, w, cx)
+            }))
+        })
+        .child(btn("close-review", "×", false, cx, |s, _, _| {
+            s.math_review = None
+        }))
     }
+    fn number_selected(&self, cx: &Cx) -> bool {
+        let field = self.source.read(cx);
+        let r = field.selected_range();
+        r.len() == 1
+            && paper::inline_notation(&field.text().slice(r).to_string(), false, true).is_some()
+    }
+    pub(super) fn selection_tools(&self, cx: &Cx) -> Option<AnyElement> {
+        let field = self.source.read(cx);
+        let r = field.selected_range();
+        if r.is_empty()
+            || r.len() > 256
+            || self.paper.read(cx).on_paper()
+            || self.paper.read(cx).composing()
+            || !self.can_insert(cx)
+        {
+            return None;
+        }
+        // Do not parse the manuscript on every frame of a drag. The action
+        // checks the actual syntax node and the current range again on click.
+        let raw = field.text().slice(r).to_string();
+        paper::inline_notation(&raw, false, false)?;
+        let number = self.number_selected(cx);
+        let upper = raw.chars().any(|c| c.is_ascii_uppercase());
+        let (cursor, line) = field.cursor_layout()?;
+        let clip = field.input_bounds();
+        let position = cursor.center() + field.scroll_offset();
+        if !clip.contains(&position) {
+            return None;
+        }
+        let width = px(72. + if number { 34. } else { 0. } + if upper { 52. } else { 0. });
+        let x = (position.x - clip.left() - width * 0.5)
+            .min(clip.size.width - width - px(4.))
+            .max(px(2.));
+        let y = position.y - clip.top();
+        let above = y - line * 0.5 - px(41.);
+        let top = if above >= px(2.) {
+            above
+        } else {
+            y + line * 0.5 + px(4.)
+        };
+        Some(
+            h_flex()
+                .id("selection-math")
+                .absolute()
+                .top(top)
+                .left(x)
+                .px_1()
+                .h(px(36.))
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(PAPER))
+                .shadow_md()
+                .occlude()
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, cx| {
+                    w.prevent_default();
+                    cx.stop_propagation()
+                })
+                .child(btn(
+                    "make-math",
+                    tr!("compact-convert"),
+                    true,
+                    cx,
+                    |s, w, cx| s.enclose_math(false, w, cx),
+                ))
+                .when(number, |d| {
+                    d.child(btn("number-system", "ℕ", false, cx, |s, w, cx| {
+                        s.enclose_math(true, w, cx)
+                    }))
+                })
+                .when(upper, |d| {
+                    d.child(btn(
+                        "italic-math",
+                        tr!("compact-italic"),
+                        false,
+                        cx,
+                        Self::italic_selection,
+                    ))
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+#[test]
+fn review_moves_both_ways_and_wraps() {
+    let list = [3..4, 9..17, 21..22];
+    assert_eq!(candidate(&[], 0..0, false), None);
+    assert_eq!(candidate(&list, 0..0, false), Some(0));
+    assert_eq!(candidate(&list, 3..4, true), Some(2));
+    assert_eq!(candidate(&list, 21..22, false), Some(0));
+    assert_eq!(candidate(&list, 9..17, true), Some(0));
+    assert_eq!(candidate(&list, 9..17, false), Some(2));
 }
 
 #[test]

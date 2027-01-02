@@ -965,54 +965,36 @@ impl Desk {
     pub(crate) fn test_reference(&self) -> Option<Site> {
         self.navigator.dock.at().map(|v| v.site)
     }
-    pub(crate) fn dock_toggle(&self, side: usize, cx: &Cx) -> AnyElement {
-        let d = &self.navigator.dock;
-        let title = if side == 0 {
-            format!(
-                "☰ {}",
-                if d.saved_list.is_some() {
-                    tr!("nav-find")
-                } else if d.list.pane == Pane::Find {
-                    tr!("nav-index")
+    pub(in crate::view::finder) fn toggle_column(
+        &mut self,
+        side: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() {
+            return;
+        }
+        let width = self.desk_width(w);
+        let d = &mut self.navigator.dock;
+        let actual = widths(&d.columns, width, d.last_side);
+        if actual[side] == 0. && f32::from(w.viewport_size().width) < [610., 650.][side] {
+            self.show_nav(
+                if side == 0 {
+                    Pane::Trail
                 } else {
-                    d.list.pane.title()
-                }
-            )
+                    Pane::Related
+                },
+                w,
+                cx,
+            );
+            return;
+        }
+        if actual[side] > 0. && !d.native[side] && !d.columns.notes[2 * side] {
+            d.columns.visible[side] = false;
         } else {
-            format!("◫ {}", tr!("nav-side"))
-        };
-        btn(
-            if side == 0 { "dock-left" } else { "dock-right" },
-            title,
-            d.columns.visible[side],
-            cx,
-            move |s, w, cx| {
-                if w.has_marked_text(cx) || s.paper.read(cx).composing() {
-                    return;
-                }
-                let width = s.desk_width(w);
-                let d = &mut s.navigator.dock;
-                let actual = widths(&d.columns, width, d.last_side);
-                if actual[side] == 0. && f32::from(w.viewport_size().width) < [610., 650.][side] {
-                    s.show_nav(
-                        if side == 0 {
-                            Pane::Trail
-                        } else {
-                            Pane::Related
-                        },
-                        w,
-                        cx,
-                    );
-                    return;
-                }
-                if actual[side] > 0. && !d.native[side] && !d.columns.notes[2 * side] {
-                    d.columns.visible[side] = false;
-                } else {
-                    d.show(side);
-                }
-                s.save_columns();
-            },
-        )
+            d.show(side);
+        }
+        self.save_columns();
     }
     fn destination_title(idx: &Index, k: usize) -> String {
         let title = idx.topic(k);
@@ -1060,34 +1042,33 @@ impl Desk {
         let mut path = h_flex()
             .id("dock-location")
             .flex_1()
-            .min_w(px(104.))
+            .min_w_0()
             .overflow_hidden()
             .text_size(px(13.));
-        let levels = self
-            .nav_here(cx)
-            .map(|i| idx.path(i, true))
-            .unwrap_or_default();
-        if levels.is_empty() {
+        // The full path can include a numbered paragraph or an entire
+        // theorem. Keep those in the contents pane, even on wide screens.
+        if let Some(k) = self.nav_here(cx).and_then(|i| toolbar_heading(idx, i)) {
+            path = path.child(
+                h_flex()
+                    .min_w_0()
+                    .max_w(px(280.))
+                    .overflow_hidden()
+                    .child(self.location_button(k, "compact-chapter", cx)),
+            );
+        } else {
             path = path.child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(fuzukue_v3::leaf(&self.file).to_owned()),
+                    .id("all-contents")
+                    .cursor_pointer()
+                    .child(tr!("v3-paper-contents"))
+                    .on_click(cx.listener(|s, _, w, cx| s.show_nav(Pane::Contents, w, cx))),
             );
         }
-        for (j, k) in levels.into_iter().enumerate() {
-            if j > 0 {
-                path = path.child(label("›"))
-            }
-            path = path.child(self.location_button(k, &format!("crumb-{k}"), cx));
-        }
-        path.child(btn(
-            "within",
-            "⌄",
-            self.navigator.dock.outline_here,
-            cx,
-            |s, _, _| s.navigator.dock.outline_here ^= true,
-        ))
+        path.child(btn("within", "▾", false, cx, |s, w, cx| {
+            s.show_nav(Pane::Contents, w, cx)
+        }))
         .into_any_element()
     }
     fn related(&self, cx: &Cx) -> AnyElement {
@@ -1285,19 +1266,14 @@ impl Desk {
         }
         bar.child(self.peek_controls(cx)).into_any_element()
     }
-    pub(crate) fn dock_options(&self, cx: &Cx) -> AnyElement {
-        btn(
-            "dock-layout",
-            tr!("nav-desk"),
-            self.navigator.dock.menu,
-            cx,
-            |s, w, cx| {
-                if !w.has_marked_text(cx) && !s.paper.read(cx).composing() {
-                    let d = &mut s.navigator.dock;
-                    d.menu = !d.menu;
-                }
-            },
-        )
+    pub(in crate::view::finder) fn layout_options(&mut self) {
+        self.navigator.dock.menu ^= true;
+    }
+    pub(in crate::view::finder) fn local_history(&mut self) {
+        self.navigator.dock.routes ^= true;
+    }
+    pub(in crate::view::finder) fn local_outline(&mut self) {
+        self.navigator.dock.outline_here ^= true;
     }
     fn draft(&self, i: usize, _cx: &Cx) -> Option<AnyElement> {
         let key = ["desk-left", "desk-center", "desk-right"][i];
@@ -1328,15 +1304,6 @@ impl Desk {
         d.outline_here = false;
         d.routes = false;
     }
-    pub(crate) fn route_button(&self, cx: &Cx) -> AnyElement {
-        btn(
-            "trail-menu",
-            "▾",
-            self.navigator.dock.routes,
-            cx,
-            |s, _, _| s.navigator.dock.routes ^= true,
-        )
-    }
     pub(crate) fn dock_center(&self, canvas: AnyElement, cx: &Cx) -> AnyElement {
         let d = &self.navigator.dock;
         if !d.active {
@@ -1362,6 +1329,9 @@ impl Desk {
                 .max_h(px(205.))
                 .overflow_y_scroll()
                 .p_1();
+            list = list.child(btn("close-local", tr!("v3-close"), false, cx, |s, _, _| {
+                s.local_outline()
+            }));
             let idx = &self.navigator.index;
             if let Some(i) = self.nav_here(cx).and_then(|i| idx.major_heading(i)) {
                 let level = idx.rows[i].level;
@@ -1389,6 +1359,13 @@ impl Desk {
                 .max_h(px(186.))
                 .overflow_y_scroll()
                 .p_1();
+            trail = trail.child(btn(
+                "close-history",
+                tr!("v3-close"),
+                false,
+                cx,
+                |s, _, _| s.local_history(),
+            ));
             let steps: Vec<_> = self.paper.read(cx).steps_back().collect();
             for (j, site) in steps.iter().enumerate() {
                 let idx = &self.navigator.index;
@@ -1436,6 +1413,9 @@ impl Desk {
                 .py_1()
                 .gap_1()
                 .bg(rgb(SOFT));
+            bar = bar.child(btn("close-layout", "×", false, cx, |s, _, _| {
+                s.layout_options()
+            }));
             for (key, title, vis) in [
                 ("one", tr!("nav-only"), [false, false]),
                 ("left", tr!("nav-left"), [true, false]),
@@ -1722,6 +1702,13 @@ impl Desk {
     }
 }
 
+fn toolbar_heading(index: &Index, here: usize) -> Option<usize> {
+    index
+        .path(here, false)
+        .into_iter()
+        .find(|&k| index.rows[k].kind == Kind::Heading)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1734,6 +1721,13 @@ mod tests {
            {"id":3,"level":2,"sites":[site(3)],"labels":["later"],"title":"3.2　解答","contents":[],"uses":[]}
         ]})).unwrap();
         Index::new(vec![part], "rev".into(), 4, 500., 700.)
+    }
+    #[test]
+    fn toolbar_shows_one_chapter_even_inside_a_section() {
+        let idx = index();
+        let chapter = idx.headings[0];
+        assert_eq!(toolbar_heading(&idx, chapter), Some(chapter));
+        assert_eq!(toolbar_heading(&idx, idx.headings[1]), Some(chapter));
     }
     #[test]
     fn layouts_keep_the_body_readable_and_restore_original_widths() {

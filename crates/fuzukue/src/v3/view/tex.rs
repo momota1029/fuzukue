@@ -53,6 +53,16 @@ impl TexState {
     fn notice(&mut self, title: &'static str) {
         self.message = Some((Instant::now() + Duration::from_secs(4), title));
     }
+    pub(super) fn attention(&self) -> bool {
+        self.writing
+            || self.manual.is_some()
+            || self.review.is_some()
+            || self.failed
+            || !self.missing.is_empty()
+            || self.message.is_some()
+            || !self.changed.is_empty()
+            || self.outgoing
+    }
     pub(super) fn button(&self, cx: &Cx) -> AnyElement {
         let (title, active) = if self.writing || self.manual.is_some() {
             (tr!("v3-tex-sync-busy"), true)
@@ -76,7 +86,7 @@ impl TexState {
 }
 
 impl Desk {
-    fn start_tex_sync(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn start_tex_sync(&mut self, w: &mut Window, cx: &mut Cx) {
         if !self.tex.paired || self.tex.writing || w.has_marked_text(cx) || self.special() {
             return;
         }

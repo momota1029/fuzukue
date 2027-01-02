@@ -42,14 +42,9 @@ impl Desk {
         let Some(index) = index.filter(|&i| i < self.pages) else {
             return label(arrow).opacity(0.4).into_any_element();
         };
-        let number = tr!("step-page", n = (index + 1).to_string());
         btn(
             if next { "next" } else { "prev" },
-            if next {
-                format!("{number} ›")
-            } else {
-                format!("‹ {number}")
-            },
+            arrow,
             false,
             cx,
             move |s, w, cx| s.visit_page(index, w, cx),

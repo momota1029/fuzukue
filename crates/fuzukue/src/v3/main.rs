@@ -348,7 +348,7 @@ struct Desk {
     source_jump: Option<view::SourceJump>,
     source_press: Option<(gpui_kit::Point<gpui_kit::Pixels>, (usize, usize, bool))>,
     source_pulse: Option<(Instant, usize)>,
-    math_review: Option<(usize, usize)>,
+    math_review: Option<(usize, usize, std::ops::Range<usize>)>,
     redraw: bool,
     draw_id: u64,
     page: usize,
@@ -425,11 +425,28 @@ impl Desk {
     fn new_source(w: &mut Window, cx: &mut Cx) -> Input {
         let source = input(w, cx, "");
         source.update(cx, |editor, _| editor.set_editing_rules(indent::rules()));
-        let selected = std::cell::Cell::new(false);
-        cx.observe(&source, move |_, input, cx| {
-            let has = !input.read(cx).selected_range().is_empty();
-            if selected.replace(has) != has {
-                cx.notify()
+        let mut selected = None;
+        cx.observe_in(&source, w, move |this, input, w, cx| {
+            if this.source != input {
+                return;
+            }
+            let editor = input.read(cx);
+            let r = editor.selected_range();
+            if this
+                .math_review
+                .as_ref()
+                .is_some_and(|(_, _, old)| *old != r)
+            {
+                this.math_review = None;
+            }
+            let next = (!r.is_empty()).then(|| (r, editor.cursor(), editor.scroll_offset()));
+            if selected != next {
+                selected = next;
+                cx.notify();
+                // Cursor geometry is finalized during prepaint.
+                if selected.is_some() {
+                    cx.on_next_frame(w, |_, _, cx| cx.notify());
+                }
             }
         })
         .detach();

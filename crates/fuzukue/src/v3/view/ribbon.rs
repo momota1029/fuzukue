@@ -149,6 +149,16 @@ impl Desk {
             ))
             .into_any_element()
     }
+    pub(super) fn replay_edit(&mut self, redo: bool, w: &mut Window, cx: &mut Cx) {
+        if !self.can_insert(cx) || w.has_marked_text(cx) {
+            return;
+        }
+        self.paper.update(cx, |p, cx| p.focus_source(cx));
+        self.source.update(cx, |e, cx| {
+            e.focus(w, cx);
+            e.replay_history(!redo, w, cx)
+        });
+    }
     fn undo_button(&self, redo: bool, cx: &Cx) -> AnyElement {
         btn(
             if redo { "r-redo" } else { "r-undo" },
@@ -156,14 +166,7 @@ impl Desk {
             false,
             cx,
             move |s, w, cx| {
-                if !s.can_insert(cx) || w.has_marked_text(cx) {
-                    return;
-                }
-                s.paper.update(cx, |p, cx| p.focus_source(cx));
-                s.source.update(cx, |e, cx| {
-                    e.focus(w, cx);
-                    e.replay_history(!redo, w, cx)
-                });
+                s.replay_edit(redo, w, cx);
             },
         )
     }
@@ -183,57 +186,6 @@ impl Desk {
             .child(divider());
         let add = |name, kind| self.insert_tile(name, kind, cx);
         let action = |name: &'static str, op| tool(&format!("ro-{name}"), name, op, false, cx);
-        let source = btn("r-code", "ソース", self.panes.code(), cx, |s, w, cx| {
-            s.set_panes(s.panes.toggle_code(), w, cx)
-        });
-        if !p.slides() {
-            for (i, title) in ["太字", "下線", "取消線", "数式", "本文", "見出し"]
-                .into_iter()
-                .enumerate()
-            {
-                d = d.child(btn(
-                    &format!("body-tool-{i}"),
-                    title,
-                    false,
-                    cx,
-                    move |s, w, cx| {
-                        s.paper.update(cx, |p, cx| p.format_button(i, w, cx));
-                    },
-                ));
-            }
-            if !self.remote {
-                d = d
-                    .child(btn(
-                        "link-section",
-                        "一枚にまとめる",
-                        false,
-                        cx,
-                        |s, w, cx| s.attach_slide(w, cx),
-                    ))
-                    .child(btn(
-                        "project-linked",
-                        "共用スライドを表示",
-                        false,
-                        cx,
-                        |s, w, cx| {
-                            if let Some(deck) = board::linked_deck(&text(&s.source, cx)) {
-                                s.present_source(Some(deck), w, cx)
-                            } else {
-                                s.status = "本文で段落を選び「一枚にまとめる」で追加してね。".into()
-                            }
-                        },
-                    ));
-            }
-            return d
-                .child(divider())
-                .child(add("テキスト枠", Item::Text))
-                .child(add("表の行", Item::Table))
-                .child(add("図形", Item::Drawing))
-                .child(add("画像", Item::Image))
-                .child(self.composition_button(cx))
-                .child(source)
-                .into_any_element();
-        }
         let context = p.inspector(cx);
         let tab = if z.tab == 8 && context.is_none() {
             0
@@ -460,8 +412,7 @@ impl Desk {
                         cx,
                         |s, w, cx| s.powerpoint(true, w, cx),
                     ))
-                    .child(divider())
-                    .child(source);
+                    .child(divider());
                 for (name, kind) in [("PDF", "pdf"), ("TeX", "tex"), ("TeX 一式", "zip")] {
                     d = d.child(btn(
                         &format!("r-export-{kind}"),
@@ -488,7 +439,6 @@ impl Desk {
                         cx,
                         |s, _, cx| s.ribbon_reference(cx),
                     ))
-                    .child(source)
             }
             8 => {
                 match context.as_ref().map(|v| v.0) {
@@ -687,7 +637,6 @@ impl Desk {
                         cx,
                         |s, _, cx| s.ribbon_reference(cx),
                     ))
-                    .child(source)
                     .child(self.zoom_controls(cx));
             }
             _ => {
@@ -1047,7 +996,14 @@ impl Desk {
             self.patch(&s, edit, target, w, cx)
         }
     }
-    fn attach_slide(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn show_linked_slides(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(deck) = board::linked_deck(&text(&self.source, cx)) {
+            self.present_source(Some(deck), w, cx)
+        } else {
+            self.status = "本文で段落を選び「一枚にまとめる」で追加してね。".into()
+        }
+    }
+    pub(super) fn attach_slide(&mut self, w: &mut Window, cx: &mut Cx) {
         let source: Arc<str> = text(&self.source, cx).into();
         let p = self.paper.read(cx);
         if !self.can_insert(cx) || p.checked(cx).is_none() {

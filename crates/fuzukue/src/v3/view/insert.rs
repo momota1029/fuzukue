@@ -191,21 +191,6 @@ impl Desk {
         self.invalidate();
     }
 
-    pub(super) fn insert_button(&self, cx: &Cx) -> AnyElement {
-        btn(
-            "insert",
-            tr!("v3-insert"),
-            self.insert_open,
-            cx,
-            |s, w, cx| {
-                if !w.has_marked_text(cx) && s.can_insert(cx) {
-                    s.insert_open = !s.insert_open;
-                    s.composition_open = false;
-                }
-            },
-        )
-    }
-
     pub(super) fn insert_bar(&self, cx: &Cx) -> impl IntoElement {
         let slides = self.paper.read(cx).slides();
         let mut row = bar()

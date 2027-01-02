@@ -63,6 +63,13 @@ impl Desk {
         }
         true
     }
+    pub(super) fn tab_source(&self, file: &str) -> Option<&Input> {
+        if file == self.file {
+            Some(&self.source)
+        } else {
+            self.live.buffers.get(file).map(|b| &b.source)
+        }
+    }
     pub(super) fn parked_edit(&self, file: &str, cx: &Cx) -> bool {
         self.live
             .buffers
@@ -90,6 +97,7 @@ impl Desk {
     // Move the view before Desk resets per-request state. Do not keep the
     // server connection, VM, renderer, or asynchronous jobs in a hidden tab.
     pub(super) fn park_tab(&mut self, cx: &mut Cx) {
+        self.math_review = None;
         self.release_reference(cx);
         if !self.live_tab() {
             self.navigator.clear_document();
